@@ -371,6 +371,35 @@ settings change: calibrate again or refit with `--reteach`.
 - Finger rows read the thumb since v9 (v8's calibration refitted): the middle pinch touched in 1 of glove
   teleoperation's 78 frames before, 50 after; the pinky 2 -> 71 of 72; neighbour gaps unchanged.
 
+## Glove teleoperation's pinches (`configs/sharpa.yaml`, 2026-11-24 / 25)
+
+Glove teleoperation (`--retargeter adaptive`, the default) used to match fingertip positions and tip directions only
+while pinching. Sharpa's palm is shorter than a hand (wrist to index knuckle 10.1 against 12.2 cm), so it met those
+targets with a straight index and a hooked tip, and a twisted thumb. Its terms now, each one off at 0, with the numbers
+in the comments of `configs/sharpa.yaml`:
+
+- **Shape** (`w_shape: 10`): every finger segment (knuckle to middle joint, middle to end joint, end joint to tip)
+  points like the operator's, in every mode. The robot bends at the same joints: a round thumb-index pinch, and an
+  opposed thumb instead of a twisted one (thumb twist against the glove's 11 -> 6 deg on `thumb_poses_1124_213815`).
+- **Pinch contact** (`w_pinch: 10`): while a finger pinches, the thumb tip to fingertip vector follows the operator's,
+  so the shape term does not leave the tips short of each other.
+- **Pad overlap** (`w_pad: 300`): the thumb pad and each finger pad, as the simulator's collision hulls
+  (`urdf/sharpa/right_pad_hulls.json`), may not overlap. Without it the thumb pad sank up to 12 / 9 mm into the ring /
+  pinky pad while the tip points matched the glove's. The robot is loaded with self-collisions off, so nothing else
+  keeps the pads apart.
+- **Thumb range** (`clamp_joint_lower: {thumb_MCP_FE: 0}`) and **pad facing off** (`w_face: 0`): turning the pads to
+  face each other needed Sharpa's thumb bent backwards; see the joint retargeting history above.
+- **Contact after the low-pass filter** (`contact:`, the joint retargeter's contact step): the filter blends joint
+  angles, and a blend of an open hand and a pinch can pass through the thumb, which the solver's pad term cannot see.
+  On every step of the v3 / v6 / v8 calibrations the solver held each pad within 0.5 mm, while the filtered command
+  sank the ring 10.1 / 9.5 / 6.0 mm into the thumb as it closed. Now the command sinks no pad by more than 0.5 mm, and
+  the ring touches through 97-99% of its held touches (74-90% before), at no extra time. An overlap within
+  `allowance_mm` (0.5) is left alone; at 0 the step ran on every touch frame and doubled the solve time in pinches.
+
+The pad hulls exist for the right hand only: for the left hand the pad overlap term and the contact step are skipped,
+with a warning. `fit_retarget_config.py <pairs> --report-only` scores the current settings on a calibration's recorded
+movements (next section).
+
 ## Glove teleoperation per operator: `--calibrate-retarget` / `--retarget-config` (2026-11-25)
 
 The same two steps as the joint table: calibrate once in the bench, then apply the file.
@@ -433,12 +462,6 @@ python dex_teleop/scripts/fit_joint_table.py ~/emg_teleop_data/retarget_<operato
 
 To score a change to `configs/sharpa.yaml`, run `fit_retarget_config.py <pairs> --report-only` before and after the
 change and compare. That replaces judging pinches by eye in the bench.
-
-Pad contact after the low-pass filter (`contact:` in `configs/sharpa.yaml`, the joint retargeter's contact step): the
-filter blends joint angles, and a blend of an open hand and a pinch can pass through the thumb. The solver's pad term
-cannot see this. On every step of v3 / v6 / v8 the solver held each pad within 0.5 mm, while the filtered command sank
-the ring 10.1 / 9.5 / 6.0 mm into the thumb as it closed. Now the command sinks no pad by more than 0.5 mm, and the ring
-touches through 97-99% of its held touches (74-90% before), at no extra time.
 
 ## Finger jitter: smoothing and deadband (2026-11-18)
 

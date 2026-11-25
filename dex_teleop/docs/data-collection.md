@@ -48,6 +48,10 @@ EMG-driven data shows how the operator moves when the decoder is in the loop.
      (`--retargeter joint --joint-table <table.yaml>` on the simulator command; calibrated once with the glove in
      the hand bench, `launch_hand_bench.py --hand-source manus --calibrate-joints <table.yaml>`). See
      `emg-teleop-runbook.md`, "Joint retargeting".
+7. Glove-driven mode, optional: the operator's glove teleoperation settings, calibrated once per operator and glove
+   calibration in the hand bench (`launch_hand_bench.py --hand-source manus --calibrate-retarget <settings.yaml>`)
+   and passed as `--retarget-config <settings.yaml>` on the simulator command. Without it the packaged settings are
+   used. See `emg-teleop-runbook.md`, "Glove teleoperation per operator".
 
 Run every command below from the repository root.
 
@@ -152,7 +156,7 @@ python dex_teleop/scripts/launch_hand_bench.py --hand-source manus --manus-calib
 | `synchronization/demo_N` | `action_emg_row_start` / `_end`: the EMG rows that belong to each action |
 | `hand_tracking/articulation_streams/articulation.manus` | glove skeleton (25 joints) at its own rate; each frame's `provenance_json` holds `ergonomics_deg`, the glove's 20 joint angles |
 | `hand_tracking/articulation_streams/articulation.dexemg` | EMG-driven only: the decoded hand (21 landmarks); `provenance_json` holds `angles_rad_json`, the 20 decoded angles |
-| `hand_tracking/retargeting_streams/*` | the 22 Sharpa joint commands the retargeter produced |
+| `hand_tracking/retargeting_streams/*` | the 22 Sharpa joint commands the retargeter produced; attributes: the backend and the sha256 of its configuration (and of `--joint-table` / `--retarget-config`) |
 | `hand_tracking/wrist_streams/*` | wrist pose from the tracker |
 | `hand_tracking/action_alignment/demo_N` | for each action, the row of each stream it was computed from |
 | `assisted_grasp/demo_N/steps` | only with `--assisted-grasp-debug`: contacts, forces and the grasp supervisor's state per step |
