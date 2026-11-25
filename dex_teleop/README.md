@@ -196,6 +196,45 @@ simulator process instead of a child process; slower, see
 MANUS tracker flags) are rejected on purpose. Quest hand tracking works too:
 `--hand-source quest` listens for the HTS app on UDP 9000.
 
+### With EMG fingers instead of the glove (dexemg bridge)
+
+The wrist is fixed, so no VIVE tracker is needed. Two processes run: the bridge (`emg2pose` env) owns the wrist
+band and decodes it, and the bench (`behavior_dex`) takes the fingers from the bridge. Close HandSync first,
+because it holds the band while it runs.
+
+```bash
+# terminal 1 (emg2pose): wait for CONNECTED, press "Record neutral", hold the neutral pose for 12 s
+python dex_teleop/scripts/dexemg_gui.py --checkpoint ~/claude_work/emg_teleop/<decoder>.pt \
+  --smoothing 0.9 --deadband-deg 4
+
+# terminal 2 (behavior_dex)
+python dex_teleop/scripts/launch_hand_bench.py --hand-source dexemg --stale-frame-policy hold
+```
+
+The bench starts Isaac Sim only once the bridge answers and streams, so record the neutral first. Record it
+again whenever the band is put back on. To record the raw EMG with the session, add
+`--emg-bridge --recording-path <absolute path>.hdf5` (step 7). Checkpoints, the glove-fit `--hand-model` and
+troubleshooting are in `docs/emg-teleop-runbook.md`.
+
+**Seeing the decoded hand without the simulator.** `dexemg_hand_viewer.py` connects to the running bridge as
+one more client and draws the decoded hand in a matplotlib window. The mesh is emg2pose's generic hand
+(mirrored to a right hand) posed with the 20 decoded joint angles. The dark skeleton is the 21 landmarks the
+bridge sends to the simulator. The viewer sends nothing to the bridge and runs with or without the bench:
+
+```bash
+# another terminal (emg2pose), with the bridge running
+python dex_teleop/scripts/dexemg_hand_viewer.py
+```
+
+The hand is shown palm down with the fingers pointing away from you; drag to rotate, right-drag to zoom. The
+title shows the bridge state, hands per second (50 expected), the age of the newest hand and the checkpoint.
+Options: `--port` for a bridge on another port, `--no-skeleton`, and `--snapshot out.png`, which saves one
+image and exits (no display needed). If the bridge runs with a glove-fit `--hand-model`, the skeleton shows
+the glove-fit landmarks and the mesh stays the generic hand. Without the band, replay a recorded take into
+the bridge (runbook, "Testing without hardware") and point the viewer at it. This is not the bench's
+`--display decoder` panel: that panel runs Meta's public VEMG2Pose model inside Isaac Sim, not the bridge's
+decoder. The viewer was checked against a replayed take; it has not been run with the real band yet.
+
 ## 7. Record a session, with or without the EMG wristband
 
 ```bash
