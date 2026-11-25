@@ -64,7 +64,11 @@ study: closed grasps come out under-flexed (about 8 deg at the MCPs), the decode
    attached. Press **Record neutral** in the neutral pose of the HandSync neutral takes and hold still
    for 12 s; record it again every time the band is put on. Closing the window stops the bridge.
    Without a display: `python dex_teleop/scripts/dexemg_bridge.py --checkpoint ...` (Enter records the
-   neutral, q + Enter quits). `--adapter hci1` pins one adapter.
+   neutral, q + Enter quits). `--adapter hci1` pins one adapter (the numbers change when a USB dongle is
+   replugged, so look it up by address: `hciconfig | awk '/^hci/{h=$1; sub(":","",h)} /<dongle address>/{print h}'`).
+   `--band <address>` takes another band (default: the wrist band above; the decoder was trained on that one), and
+   `--neutral-max-ratio 3` accepts a neutral up to 3x the training neutrals (default 2). The window passes these
+   options on to the bridge.
 
    The bridge imports the Synchroni SDK build HandSync records with (sensor-sdk 0.9.11 + bleak 1.1.1),
    installed for the emg2pose interpreter in `~/claude_work/emg_teleop/sensor_sdk_0911`
@@ -305,6 +309,16 @@ name that does not exist: 22 threads after 6 retries before the change, 1 thread
 yet checked with the band itself. A bridge started before the change should be restarted after it has sat
 disconnected for a while.
 
+Adapters and retries (2026-11-24). On a machine with two Bluetooth adapters the band connected only by luck, for
+two reasons in sensor-sdk 0.9.11. (1) It never reads `SYNCHRONI_BLE_ADAPTER`: bleak took the first powered adapter
+of a set, whose order changes from process to process, so each attempt used one adapter at random and `--adapter`
+did nothing; there the onboard adapter heard 9 BLE devices and the USB dongle 75. (2) Its `terminate()` also sets
+`sensor_utils._terminated`, which nothing clears: after one failed attempt the next controller still scanned, but
+its connect returned within 0.1 s, on every retry. The bridge now makes bleak use the adapter it names
+(`_pin_bleak_adapter` in `sidecar.py`, also used by `--emg`) and clears the flag before every attempt. Checked
+with the band: pinned scans found it on the USB dongle 3 times out of 3 and never on the onboard adapter; after a
+failed attempt it connected in 1.6 s (without the change it failed after 0.1 s); 7 threads after 5 failed retries.
+
 Disk use (2026-11-20, after the system disk ran full). Two things grew without bound: (1) the SDK wrote a log file
 of about 1 MB per connection attempt to `~/Documents/sensorsdklog`, so a bridge left open with the band off wrote
 about 485 files and 0.47 GB an hour; the bridge now turns the SDK's log files off (`--sdk-log` keeps them). Checked
@@ -334,6 +348,16 @@ composition.
 - `The dexemg bridge is 'waiting_for_neutral'` / `'calibrating'`: finish the neutral (Enter in the bridge).
 - Window stays on `BAND NOT CONNECTED - searching`: the band is off, out of range, flat, or connected to
   HandSync. The bridge keeps retrying on every adapter; nothing needs restarting once the band is on.
+- The band shows in the desktop's Bluetooth manager but the bridge never finds it: if `hcitool con` lists the band
+  while no bridge runs, it was connected (and paired) from the Bluetooth manager. BlueZ keeps that link, so the band
+  stops advertising. Remove the band there, or with
+  `busctl call org.bluez /org/bluez/hciN org.bluez.Adapter1 RemoveDevice o /org/bluez/hciN/dev_<address with _>`.
+  Never connect the band from the Bluetooth manager; the bridge connects it unpaired.
+- `Failed to connect` now and then while the band is on: check the signal (`bluetoothctl scan on`). Around
+  -90 dBm a scan often misses the band and the connection fails; put the USB dongle near the arm (an extension
+  cable) and pin it with `--adapter`.
+- The neutral is rejected as too far from the training neutrals: re-seat the band first (a channel's impedance in
+  red means poor contact); `--neutral-max-ratio 3` loosens the default limit of 2x.
 - Bridge: `EMG firmware filter verification failed`: the band did not accept a filter; reconnect.
 - `VIVE wrist stale ... tracker FA5AG3B00121 is syncing/untrackable`: uncover the cameras, wake the
   tracker, rebuild the map if needed (MANUS runbook, section 3).

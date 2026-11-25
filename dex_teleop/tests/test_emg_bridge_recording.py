@@ -683,3 +683,79 @@ def test_bridge_turns_the_sdk_log_files_off_unless_asked():
 
     assert _parser().parse_args(["--checkpoint", "x.pt"]).sdk_log is False
     assert _parser().parse_args(["--checkpoint", "x.pt", "--sdk-log"]).sdk_log is True
+
+
+def test_bluetooth_adapters_skip_open_connection_entries(tmp_path):
+    from dex_teleop.emg.dexemg_bridge import bluetooth_adapters
+
+    # /sys/class/bluetooth while the band is connected on hci0: the link shows up as hci0:16
+    for name in ("hci0", "hci0:16", "hci1"):
+        (tmp_path / name).mkdir()
+    assert bluetooth_adapters(tmp_path) == ["hci0", "hci1"]
+    assert bluetooth_adapters(tmp_path / "missing") == []
+
+
+def test_sdk_scans_on_the_adapter_named_in_the_environment(monkeypatch):
+    import sys
+    import types
+
+    from dex_teleop.emg.sidecar import _pin_bleak_adapter
+
+    class BlueZManager:  # bleak's: the first powered adapter of a set, an order that changes per process
+        def __init__(self):
+            self._adapters = {"/org/bluez/hci1", "/org/bluez/hci2"}
+
+        def get_default_adapter(self):
+            return "/org/bluez/hci1"
+
+    manager = types.ModuleType("bleak.backends.bluezdbus.manager")
+    manager.BlueZManager = BlueZManager
+    for name in ("bleak", "bleak.backends", "bleak.backends.bluezdbus"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, "bleak.backends.bluezdbus.manager", manager)
+
+    _pin_bleak_adapter()
+    _pin_bleak_adapter()  # idempotent: the bridge pins again on every connection attempt
+    monkeypatch.setenv("SYNCHRONI_BLE_ADAPTER", "hci2")
+    assert BlueZManager().get_default_adapter() == "/org/bluez/hci2"
+    monkeypatch.setenv("SYNCHRONI_BLE_ADAPTER", "hci0")  # gone (the dongle was replugged): bleak's own choice
+    assert BlueZManager().get_default_adapter() == "/org/bluez/hci1"
+    monkeypatch.delenv("SYNCHRONI_BLE_ADAPTER")
+    assert BlueZManager().get_default_adapter() == "/org/bluez/hci1"
+
+
+def test_every_connection_attempt_starts_with_the_sdk_flag_cleared(monkeypatch):
+    import queue
+    import sys
+    import types
+
+    from dex_teleop.emg.dexemg_bridge import BandAcquisition
+
+    # sensor-sdk 0.9.11: terminate() sets sensor_utils._terminated and nothing clears it; while it is set the next
+    # controller still scans but its connect returns at once, so the band never connected after a failed attempt.
+    sensor_utils = types.SimpleNamespace(_terminated=True, _TIMEOUT=1)
+    seen_at_creation = []
+
+    class SensorController:
+        def __init__(self):
+            seen_at_creation.append(sensor_utils._terminated)
+
+        def scan(self, _ms):
+            return []
+
+        def terminate(self):
+            sensor_utils._terminated = True
+
+    sensor = types.ModuleType("sensor")
+    sensor.DataType = sensor.DeviceStateEx = object
+    sensor.SensorController = SensorController
+    sensor.sensor_utils = sensor_utils
+    monkeypatch.setitem(sys.modules, "sensor", sensor)
+
+    acquisition = BandAcquisition(queue.Queue(), queue.Queue(), device="BC:93:2A:3F:80:E7", adapter=None,
+                                  scan_ms=1, package_count=8)
+    monkeypatch.setattr("dex_teleop.emg.dexemg_bridge.bluetooth_adapters", lambda: ["hci1", "hci2"])
+    for _attempt in range(2):
+        with pytest.raises(RuntimeError, match="not found"):
+            acquisition.start()
+    assert seen_at_creation == [False, False, False, False]

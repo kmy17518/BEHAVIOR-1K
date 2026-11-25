@@ -369,6 +369,32 @@ def _batch_from_sensor_data(data, receive_monotonic_ns: int) -> EmgBatch:
     )
 
 
+def _pin_bleak_adapter() -> None:
+    """Make the Synchroni SDK scan and connect on the adapter named by ``SYNCHRONI_BLE_ADAPTER``.
+
+    sensor-sdk 0.9.11 never reads that variable. bleak then takes the first powered adapter of a set, whose order
+    changes from process to process, so with two adapters each SDK host used one at random (2026-11-24: the
+    onboard MediaTek adapter never saw the band, the ASUS dongle always did). The SDK forks its BLE host from this
+    process, so call this before the SDK starts it; the variable is read whenever bleak picks an adapter.
+    """
+
+    try:
+        from bleak.backends.bluezdbus.manager import BlueZManager
+    except ImportError:  # no BlueZ backend: nothing to pin
+        return
+    original = BlueZManager.get_default_adapter
+    if getattr(original, "_pinned_by_dex_teleop", False):
+        return
+
+    def get_default_adapter(self) -> str:
+        name = os.environ.get("SYNCHRONI_BLE_ADAPTER")
+        path = f"/org/bluez/{name}" if name else None
+        return path if path in self._adapters else original(self)
+
+    get_default_adapter._pinned_by_dex_teleop = True
+    BlueZManager.get_default_adapter = get_default_adapter
+
+
 def _select_device(devices, requested: str | None):
     def describe(items) -> str:
         return ", ".join(
@@ -473,6 +499,7 @@ def run(args) -> int:
         os.environ["SYNCHRONI_BLE_ADAPTER"] = args.adapter
 
     try:
+        _pin_bleak_adapter()
         import sensor as sensor_package
         from sensor import DataType, DeviceStateEx, SensorController
         from sensor import sensor_utils

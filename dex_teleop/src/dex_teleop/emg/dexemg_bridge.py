@@ -91,9 +91,9 @@ def default_sdk_path() -> Path | None:
     return next((path for path in DEFAULT_SDK_PATHS if (path / "sensor" / "__init__.py").is_file()), None)
 
 
-def bluetooth_adapters() -> list[str]:
-    root = Path("/sys/class/bluetooth")
-    return sorted(p.name for p in root.glob("hci*")) if root.is_dir() else []
+def bluetooth_adapters(root: Path = Path("/sys/class/bluetooth")) -> list[str]:
+    # The folder also lists every open link as hci<N>:<handle> (hci0:16 while the band is connected): not adapters.
+    return sorted(p.name for p in root.glob("hci*") if p.name[3:].isdigit()) if root.is_dir() else []
 DEFAULT_PACKAGE_COUNT = 8
 # The decoder is small. Measured 2026-11-18 on replayed EMG (CPU of the bridge process / decode time per 100 ms chunk /
 # median send delay): PyTorch's default of 16 threads 1339% / 33.8 ms / 90 ms (its idle threads spin between chunks);
@@ -360,12 +360,13 @@ class BandAcquisition:
         os.environ.setdefault("SYNCHRONI_AUTO_RECONNECT", "0")
         if self.sdk_path is not None and str(self.sdk_path) not in sys.path:
             sys.path.insert(0, str(self.sdk_path))
-        import sensor as sensor_package
-        from sensor import DataType, DeviceStateEx, SensorController, sensor_utils
         from dex_teleop.emg.sidecar import (
             POWER_REFRESH_PERIOD_MS, SDK_COMMAND_TIMEOUT_S, SDK_CONNECT_TIMEOUT_S,
-            _configure_hardware_filters, _select_device,
+            _configure_hardware_filters, _pin_bleak_adapter, _select_device,
         )
+        _pin_bleak_adapter()  # otherwise SYNCHRONI_BLE_ADAPTER below is ignored by the SDK
+        import sensor as sensor_package
+        from sensor import DataType, DeviceStateEx, SensorController, sensor_utils
 
         sensor_utils._TIMEOUT = max(sensor_utils._TIMEOUT, SDK_COMMAND_TIMEOUT_S)
         # The band answers on whichever adapter the dongle enumerated as today (hci0 on 11-06, hci1
@@ -377,6 +378,10 @@ class BandAcquisition:
             if adapter:
                 os.environ["SYNCHRONI_BLE_ADAPTER"] = adapter
             self.events.put(("status", f"scanning on {adapter or 'the default adapter'} for {self.device}"))
+            # terminate() of an earlier attempt also set this module flag, which nothing clears: the next
+            # controller could scan but every sync_call returned at once, so its connect failed in 0.1 s and the
+            # band never connected after one failed attempt (2026-11-24; with the flag cleared: 1.6 s).
+            sensor_utils._terminated = False
             self.controller = SensorController()
             self._quiet_sdk_log()
             ensure_host = getattr(self.controller, "_ensure_bleak_host", None)
