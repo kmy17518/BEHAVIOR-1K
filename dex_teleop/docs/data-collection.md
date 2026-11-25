@@ -35,7 +35,11 @@ EMG-driven data shows how the operator moves when the decoder is in the loop.
    in the red cup on the right). Either copy `datasets/arat-task-instances/` from the lab machine, or regenerate
    it with `python scripts/arat/generate_task_instances.py` followed by
    `python scripts/arat/validate_task_instances.py` (both start the simulator).
-5. EMG-driven mode only: a decoder checkpoint and the operator's hand model.
+5. The Tianji robot model, `datasets/omnigibson-robot-assets/models/tianji_m6_ccs_sharpa_right/`. It is not in
+   the zips either, and it must be the build with the 809 mm arm: copy it from the lab machine, or rebuild it
+   (section 3 of the [README](../README.md)). A build of the 696 mm arm loads without an error but cannot
+   reach the shelf; the launcher's start-up line must say `reach 0.773 m`.
+6. EMG-driven mode only: a decoder checkpoint and the operator's hand model.
    - Checkpoint: produced by the decoder training code (the `dexemg` repository), normally fine-tuned on the
      day's calibration takes. Not covered here.
    - Hand model: fitted once per operator and glove calibration from glove-driven recordings,

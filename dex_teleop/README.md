@@ -76,13 +76,25 @@ datasets/arat-assets-v1/                                                        
 datasets/arat-task-instances/                                                   <- 19 ARAT task scene instances (ARAT launcher only)
 ```
 
-The wrist bench's second arm, the Tianji Marvin M6 CCS carrying the same
-Sharpa hand (`datasets/omnigibson-robot-assets/models/tianji_m6_ccs_sharpa_right/`),
-is not in the zips: it is generated from the `tianji_m6_ccs` dual-arm model
-in the robot assets by `dex_teleop/scripts/build_tianji_sharpa_right.py`
-followed by the OmniGibson URDF importer; the steps and the official Tianji
-flange data behind the mount are in `dex_teleop/docs/tianji-m6-sharpa-mount.md`.
-Only `--arm tianji` needs it.
+The wrist bench's second arm, the Tianji Marvin Pro with its 809 mm Marvin
+M6-S CCS-809 arm carrying the same Sharpa hand
+(`datasets/omnigibson-robot-assets/models/tianji_m6_ccs_sharpa_right/`), is in
+neither the zips nor the robot assets. Only `--arm tianji` needs it. Since
+2026-11-15 the code expects the 809 mm arm: a build of the 696 mm arm still
+loads, but it does not match the stances and start configurations in
+`src/dex_teleop/arat/arms.yaml` and cannot reach the shelf. Either:
+
+- copy the built `models/tianji_m6_ccs_sharpa_right/` folder from the lab
+  machine, or
+- rebuild it from Tianji's export of the Marvin Pro with the 809 mm arms
+  (`Pro-m6-809-gripper`, not public):
+  `python dex_teleop/scripts/make_tianji_m6_809_source.py --vendor-dir <.../Pro-m6-809-gripper>`,
+  then the build and import steps in `dex_teleop/docs/tianji-m6-sharpa-mount.md`
+  (which also has the official Tianji flange data behind the mount).
+
+The launcher does not check which arm it loaded. With the 809 mm arm its
+start-up line reads `reach 0.773 m about the shoulder` (0.66 m is the 696 mm
+arm).
 
 ## 4. Smoke test without hardware
 

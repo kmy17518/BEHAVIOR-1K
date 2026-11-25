@@ -882,18 +882,16 @@ def runtime_validation(paths: list[Path]) -> list[dict]:
 
         washer = scene.object_registry("name", "washer")
         if washer is not None:
-            lid = scene.object_registry("name", "tin_lid")
             target_plank = scene.object_registry("name", "plank_target_point")
             target_bolt = scene.object_registry("name", "bolt_target_point")
-            for fixture in (lid, target_plank, target_bolt):
+            for fixture in (target_plank, target_bolt):
                 if fixture is None or not fixture.fixed_base:
                     raise AssertionError(f"{path.name}:washer fixtures must all exist and be fixed")
             if target_plank.category != "arat_plank" or target_bolt.category != "arat_bolt":
                 raise AssertionError(f"{path.name}:washer plank/bolt categories are not split")
-            close(lid.aabb[0][0] - table.aabb[0][0], 0.05, f"{path.name}:washer lid A-to-B", tolerance=5e-4)
-            close(aabb_center(lid)[1] - box.links["base_link"].aabb[0][1], 0.10, f"{path.name}:washer lid X-to-C", tolerance=5e-4)
-            validate_tin_collision_clearance(lid, box, path.name, sloped=True)
-            close(aabb_center(washer)[:2], aabb_center(lid)[:2], f"{path.name}:washer centered in lid", tolerance=5e-4)
+            # No tin lid: the washer lies on the box cover where the lid used to be.
+            close(aabb_center(washer)[0], TIN_LID_1_AABB_CENTER_X, f"{path.name}:washer at former lid X", tolerance=5e-4)
+            close(aabb_center(washer)[1] - box.links["base_link"].aabb[0][1], 0.10, f"{path.name}:washer X-to-C", tolerance=5e-4)
             close(target_plank.aabb_extent, [0.085, 0.085, 0.015], f"{path.name}:washer plank dimensions", tolerance=5e-4)
             close(target_bolt.aabb_extent, [0.008, 0.008, 0.085], f"{path.name}:washer bolt dimensions", tolerance=5e-4)
             close(
@@ -912,7 +910,7 @@ def runtime_validation(paths: list[Path]) -> list[dict]:
             )
             close(target_bolt.aabb[0][2] - target_plank.aabb[1][2], FIXED_SUPPORT_CLEARANCE, f"{path.name}:washer bolt on plank", tolerance=5e-4)
             support_relations.extend(
-                ((lid, box), (target_plank, box), (target_bolt, target_plank), (washer, lid))
+                ((target_plank, box), (target_bolt, target_plank), (washer, box))
             )
             if washer.fixed_base:
                 raise AssertionError(f"{path.name}:washer should be movable")
