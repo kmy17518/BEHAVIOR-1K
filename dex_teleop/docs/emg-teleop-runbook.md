@@ -262,6 +262,184 @@ The offline path reproduces the Sharpa commands glove teleoperation recorded (60
 recordings (264,907 frames); the file from before it is `glove_fit_OP02_before_rom.json`. Not yet judged in the
 simulator by a person. Scripts: `~/claude_work/emg_teleop/retarget_sat/`.
 
+## Joint retargeting: no hand model (`--retargeter joint`)
+
+The landmark retargeters (`adaptive`, the default, and `dexpilot`) fit Sharpa to 21 hand positions. The glove streams
+positions, but the EMG decoder outputs the glove's 20 joint angles, so the landmark path needs a hand model to turn them
+into positions (the generic one, or the per-operator glove fit above). `--retargeter joint` skips positions: a table
+maps the 20 angles straight to Sharpa's 22 joints, and a contact step after it keeps the pads from pressing into each
+other. It reads the decoder's angles (`--hand-source dexemg`) or the glove's (`--hand-source manus`, python backend),
+which are the same angles, so one table serves both, and it works in the hand bench and in `launch_og.py` (ARAT tasks,
+Franka or Tianji; checked headless on `arat_grasp_block_10cm` and, with `--arm tianji --contact-pull`,
+`arat_pinch_marble_index`).
+
+```bash
+# calibrate a table for this operator (glove on, hand bench; see below)
+python dex_teleop/scripts/launch_hand_bench.py --hand-source manus --manus-calibration <right.mcal> \
+  --calibrate-joints ~/emg_teleop_data/joint_table_<operator>.yaml
+# use it: hand bench (glove or EMG), or an ARAT task
+python dex_teleop/scripts/launch_hand_bench.py --hand-source dexemg --retargeter joint \
+  --joint-table ~/emg_teleop_data/joint_table_<operator>.yaml
+python dex_teleop/scripts/launch_og.py --config dexemg --arm tianji --task <arat task> --retargeter joint \
+  --joint-table ~/emg_teleop_data/joint_table_<operator>.yaml
+# add --contact-pull to draw near pinches slowly closed (off by default)
+```
+
+Without `--joint-table` the packaged table (`src/dex_teleop/retargeting/configs/sharpa_joint.yaml`) is used; its rows
+were fitted to glove teleoperation as it was on 2026-11-24 (before the shape, pinch and pad terms and the thumb's range
+limit), so calibrate before relying on it. Recordings store which table and whether `--contact-pull` was on.
+
+### What a table holds
+
+Every Sharpa joint is a weighted sum of the 20 angles, of products of two angles, and an offset, clipped to the joint's
+range (with the thumb MCP kept at 0 deg or more, as for glove teleoperation):
+
+- finger flexion (MCP_FE, PIP, DIP) and spread (MCP_AA) from the finger's own angles, plus the thumb's angles and
+  their products with the finger's (glove teleoperation tilts and curls a finger toward the thumb in a pinch);
+- each thumb joint from the thumb's 4 angles, the fingers' knuckle and middle-joint flexion, and their products (the
+  glove's thumb axes are not Sharpa's, and a pinch puts the thumb where the target finger is);
+- `pinky_CMC` (palm cupping) from the pinky's and the thumb's angles.
+
+Calibration and refits add these terms by themselves (`THUMB_PRODUCT_TERMS`, `finger_thumb_terms` in
+`retargeting/joint_calibration.py`). `print_period_s: 1` in a table's `retarget:` section prints the 20 angles and 22
+targets (`!` = at a limit) while it runs.
+
+### The contact step
+
+A table misses a pinch by millimetres (the joints' errors add up at the pads), so its pinches can sink the thumb into a
+finger pad (v6 calibration, held out: up to 9.8 mm). After the table and its low-pass filter, every frame, the contact
+step (`retargeting/contact.py`, `contact:` in the table) removes any overlap of the thumb pad and a finger pad at once,
+by the least change of the thumb and that finger's bending joints, using Sharpa's pad collision hulls: the pads stop at
+contact and never press in (v6: 0.00 mm). Otherwise the pose is the table's, so a pinch closes only as far as the table
+closes it. The robot is loaded with self-collisions off, so nothing else keeps the pads apart; any trembling at contact
+comes from the commands.
+
+`--contact-pull` (both launchers, with `--retargeter joint`) also draws pads within 10 mm slowly together, low-passed
+with a ~0.25 s time constant into the pinch and back out (`pull_smoothing`), still stopping at contact. On v6 (held
+out) it closed 232 of glove teleoperation's 244 touch frames against 124 without it, with no sinking and the table's
+own back-and-forth at contact (p95 4.4 against 4.2 deg).
+
+### Calibrating a table (`--calibrate-joints`)
+
+Glove teleoperation teaches the table: MANUS calibrates the glove to the operator, and the default retargeter turns the
+glove skeleton into Sharpa commands. The operator does 8 guided movements, SPACE starting each and R redoing one: open
+hand, spread and close, fist, knuckles and claw, thumb sweep, key pinch (thumb pad on the side of the index), the four
+fingertip pinches, free movement. The robot hand shows the poses to reach one after another (`DISPLAY_POSES`, glove
+teleoperation's own poses for those movements; in the free step it follows the glove); every frame pairs the 20 glove
+angles with the command glove teleoperation sent. Then the table is fitted to those commands (pulled lightly toward the
+starting table; every step weighs the same), and the bench prints the error on held-out stretches, the closest
+thumb-fingertip and finger-finger approaches and how deep the thumb pad sinks (glove teleoperation, the table, the table
+with its contact step), writes the table and the recorded pairs with the glove skeleton (`.pairs.npz`), and previews the
+table live (SPACE switches to glove teleoperation and back; `--contact-pull` applies to the preview).
+
+The same fit, offline, from saved pairs or glove-driven recordings (since 2026-11-16):
+`python dex_teleop/scripts/fit_joint_table.py <pairs.npz|recording.hdf5> --output <table.yaml>`. With `--reteach` it
+recomputes glove teleoperation's commands from the recorded glove skeleton with the current `configs/sharpa.yaml`
+(needed whenever that file changed after the recording); without `--joint-table` it starts from the packaged table's
+structure, which a table made before a structure change lacks. A table does not change when the glove teleoperation
+settings change: calibrate again or refit with `--reteach`.
+
+### Known limits
+
+- The thumb over curled fingers (a phone resting on the fingers): in the fist step the glove skeleton puts the thumb tip
+  20 mm out to the side of the index knuckle, and its thumb angles barely move between the open hand and the fist
+  (CMC_FE 22 / 24, CMC_AA -1 / 4, MCP_FE 1 / 0, IP 21 / 9 deg). Glove teleoperation and the table follow the glove
+  (thumb tip 40 / 41 mm out), and the EMG decoder, trained on these angles, cannot learn it either. The same holds for
+  the thumb on the palm under the ring and little finger (the glove skeleton stops 40 mm from those knuckles, while
+  Sharpa can reach them). Check the MANUS calibration's thumb steps and the glove's hand in the MANUS Dashboard.
+- Pinches meet at the side of the pads more often than on the pad faces, as in glove teleoperation (turning the pads to
+  face each other needs Sharpa's thumb bent backwards; see the history).
+- Without `--contact-pull` about a third of the middle pinch frames stop just short of touching (v8, held out: 50 of
+  glove teleoperation's 78 touched); the ring's tip joint is ~12 deg from glove teleoperation's in its pinch.
+- The contact step checks the thumb pad against the finger pads only, not objects: with a marble between them it acts
+  only once the commanded pads would overlap each other. Not yet run with real objects.
+
+### History (2026-11-24 / 25)
+
+- One angle per joint: the thumb never came within 35 mm of a fingertip; thumb rows mixing the thumb's angles, then
+  also the fingers' flexion, then products followed (held-out thumb error 6.1 -> 1.85 deg on v3).
+- The first calibration fitted fixed robot poses; operators do not hold a pose as drawn ("tabletop" came with the
+  middle joints at 108-114 deg). Discarded for glove teleoperation as the teacher; tables made by it (`joint_table_ellie`
+  without a version) should not be used.
+- Pad facing (`w_face` in `configs/sharpa.yaml`) made 92-100% of pinches pad to pad, but only by bending Sharpa's thumb
+  backwards to its -30 deg limit (50% of the thumb sweep / key pinch / pinch frames bent back more than 5 deg). It is
+  off, and the thumb MCP is kept at 0 deg or more (`clamp_joint_lower`); the thumb now follows the operator's bending
+  at r 0.96 (0.79 with facing). Tables taught with facing (v4-v6) should be refitted.
+- The contact step first pulled pads within 10 mm together and held them until 20 mm apart: near pinches snapped shut
+  and stuck, and trembled (p95 46 deg back-and-forth at contact). It now only stops the pads at contact; the slow pull
+  is the `--contact-pull` option.
+- Finger rows read the thumb since v9 (v8's calibration refitted): the middle pinch touched in 1 of glove
+  teleoperation's 78 frames before, 50 after; the pinky 2 -> 71 of 72; neighbour gaps unchanged.
+
+## Glove teleoperation per operator: `--calibrate-retarget` / `--retarget-config` (2026-11-25)
+
+The same two steps as the joint table: calibrate once in the bench, then apply the file.
+
+```bash
+# calibrate: the 8 guided movements of --calibrate-joints (SPACE starts each, R redoes one)
+python dex_teleop/scripts/launch_hand_bench.py --hand-source manus --manus-calibration <right.mcal> \
+  --calibrate-retarget ~/emg_teleop_data/retarget_<operator>.yaml
+# apply (launch_og.py takes it too):
+python dex_teleop/scripts/launch_hand_bench.py --hand-source manus --manus-calibration <right.mcal> \
+  --retarget-config ~/emg_teleop_data/retarget_<operator>.yaml
+```
+
+The calibration does three things:
+
+- It writes the settings and, beside them, the recorded movements (`.pairs.npz`, with the glove skeleton).
+- It prints what it measured and what it changed.
+- It previews the result live: SPACE switches between the calibrated settings and the ones it started from.
+
+When a setting changed, a separate process re-runs glove teleoperation over every recorded frame with the settings
+before and after, and prints a report to the same terminal about a minute later (`fit_retarget_config.py
+--report-only`):
+
+- pad contact in the held pinches;
+- the deepest pad sinking;
+- the key pinch;
+- the index's bend in a pinch;
+- how closely the bending follows the glove;
+- solve time.
+
+`--retarget-config` with `--calibrate-retarget` starts from an earlier file. With `--calibrate-joints` it sets the
+teacher's settings. Recordings store the file's hash beside `sharpa.yaml`'s.
+
+What is calibrated. The costs in `configs/sharpa.yaml` belong to the robot: shape, pinch contact, pad overlap, and the
+thumb's range. They are not refitted per operator. What depends on the operator and their `.mcal` is where the glove
+skeleton puts the fingertips while the pads touch. On the v3 / v6 / v8 calibrations the tips stay 9-19 mm apart (90th
+percentile of the held touches: index 13, middle 11, ring 19, pinky 14 mm). Pinch mode must be fully on through a
+touch, which means below `pinch_thresholds` d1 (20 mm packaged), and the ring's touch is within 1 mm of that.
+
+The calibration takes each finger's touch gap from the 'pinches' step. A touch counts only if that finger is nearest
+the thumb, within 30 mm, and held still. The calibration then raises that finger's band to d1 = touch gap + 5 mm, with
+the packaged 20 mm band beyond it. It never lowers a band: an earlier version lowered the index, middle and pinky
+bands and pulled d2 below the key pinch, fist and thumb sweep, which left the key pinch's thumb 4 mm farther from the
+side of the index. A finger with no held touch keeps the packaged band, with a note.
+
+On v3 + v6 + v8 it raises only the ring (24.4 / 44.4 mm), and the report shows no difference for this operator: the
+ring touches through 98% of its held frames before and 96% after, and every other line is equal. So the file guards
+the next operator or `.mcal`. The report's weakest line is the key pinch: the robot's thumb tip stays 18.7 mm from the
+side of the index, where the glove's is 10.3 mm.
+
+From saved movements (a `--calibrate-retarget` or `--calibrate-joints` `.pairs.npz`; several sessions pool), and the
+joint table taught by glove teleoperation with the calibrated settings:
+
+```bash
+python dex_teleop/scripts/fit_retarget_config.py ~/emg_teleop_data/retarget_<operator>.pairs.npz \
+  --output ~/emg_teleop_data/retarget_<operator>_v2.yaml
+python dex_teleop/scripts/fit_joint_table.py ~/emg_teleop_data/retarget_<operator>.pairs.npz --reteach \
+  --retarget-config ~/emg_teleop_data/retarget_<operator>.yaml --output ~/emg_teleop_data/joint_table_<operator>_vN.yaml
+```
+
+To score a change to `configs/sharpa.yaml`, run `fit_retarget_config.py <pairs> --report-only` before and after the
+change and compare. That replaces judging pinches by eye in the bench.
+
+Pad contact after the low-pass filter (`contact:` in `configs/sharpa.yaml`, the joint retargeter's contact step): the
+filter blends joint angles, and a blend of an open hand and a pinch can pass through the thumb. The solver's pad term
+cannot see this. On every step of v3 / v6 / v8 the solver held each pad within 0.5 mm, while the filtered command sank
+the ring 10.1 / 9.5 / 6.0 mm into the thumb as it closed. Now the command sinks no pad by more than 0.5 mm, and the ring
+touches through 97-99% of its held touches (74-90% before), at no extra time.
+
 ## Finger jitter: smoothing and deadband (2026-11-18)
 
 Four EMG-driven takes of 2026-11-18 (999 s; bridge `--smoothing 0.98`, glove-fit hand model), EMG hand vs the worn

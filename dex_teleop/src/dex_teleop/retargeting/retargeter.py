@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
+import warnings
 
 import numpy as np
 import yaml
@@ -20,6 +21,30 @@ from dex_teleop.types import HandFrame, RetargetedHandCommand
 
 SUPPORTED_HAND_MODELS = ("shadow", "sharpa", "wuji")
 _RESOURCE_ROOT = Path(__file__).resolve().parent
+
+
+def apply_operator_config(config: dict, operator: dict, *, name: str = "operator config") -> dict:
+    """``config`` with an operator's settings laid over it (``--retarget-config``, written by
+    ``scripts/fit_retarget_config.py``): the operator file's ``retarget`` section, nested mappings merged key by key
+    (``pinch_thresholds: {ring: {d1: 2.5}}`` changes the ring's d1 alone). Every key must be a setting of ``config``,
+    so a misspelt one is an error instead of being ignored; the ``calibration`` section is a record only."""
+
+    unknown = sorted(set(operator or {}) - {"retarget", "calibration"})
+    if unknown:
+        raise ValueError(f"{name}: sections {unknown} are not operator settings (only 'retarget', 'calibration')")
+    merged = deepcopy(config)
+
+    def merge(base: dict, update: dict, where: str) -> None:
+        for key, value in update.items():
+            if key not in base:
+                raise ValueError(f"{name}: {where}{key} is not a setting of the base configuration")
+            if isinstance(value, dict) and isinstance(base[key], dict):
+                merge(base[key], value, f"{where}{key}.")
+            else:
+                base[key] = deepcopy(value)
+
+    merge(merged.setdefault("retarget", {}), dict((operator or {}).get("retarget") or {}), "retarget.")
+    return merged
 
 
 class LandmarkRetargeter:
@@ -61,14 +86,37 @@ class LandmarkRetargeter:
                 f"{hand_model} URDF exposes {len(self.joint_names)} joints; "
                 f"expected {self.hand_profile.degrees_of_freedom}"
             )
+        # pad contact after the low-pass (retargeting/contact.py, the joint retargeter's step): the filter blends
+        # joint angles, and a blend of two poses whose pads do not overlap can still pass through the thumb
+        contact = dict(self.config.get("contact") or {})
+        self.contact = None
+        if contact.pop("enabled", False):
+            if hand_model != "sharpa" or hand_side != "right":
+                warnings.warn("contact is ignored: pad collision hulls exist for the right Sharpa hand only", stacklevel=2)
+            else:
+                from dex_teleop.retargeting.contact import PadContactRefiner
+
+                self.contact = PadContactRefiner(contact, hand_side=hand_side)
+                if self.contact.joint_names != self.joint_names:
+                    raise ValueError("contact step and retargeter disagree on the Sharpa joint order")
 
     @classmethod
-    def from_hand_model(cls, hand_model: str, hand_side: str = "right") -> "LandmarkRetargeter":
+    def from_hand_model(
+        cls, hand_model: str, hand_side: str = "right", operator_config: str | Path | None = None
+    ) -> "LandmarkRetargeter":
+        """The packaged configuration, with ``operator_config`` (an operator's file, ``--retarget-config``) over it."""
+
         config_path = _RESOURCE_ROOT / "configs" / f"{hand_model.lower()}.yaml"
         if not config_path.is_file():
             raise FileNotFoundError(f"Missing retargeting configuration: {config_path}")
         with config_path.open("r", encoding="utf-8") as stream:
             config = yaml.safe_load(stream)
+        if operator_config is not None:
+            operator_path = Path(operator_config).expanduser()
+            if not operator_path.is_file():
+                raise FileNotFoundError(f"Missing operator retargeting configuration: {operator_path}")
+            operator = yaml.safe_load(operator_path.read_text(encoding="utf-8")) or {}
+            config = apply_operator_config(config, operator, name=str(operator_path))
         return cls(hand_model=hand_model, config=config, hand_side=hand_side)
 
     def retarget(self, frame: HandFrame, apply_filter: bool = True) -> RetargetedHandCommand:
@@ -100,8 +148,14 @@ class LandmarkRetargeter:
             angles = [float(self.rotation_xyz.get(axis, 0.0)) for axis in "xyz"]
             transformed = transformed @ Rotation.from_euler("xyz", angles, degrees=True).as_matrix().T
         positions = self.optimizer.solve(transformed)
-        return self.filter.next(positions, timestamp) if apply_filter else positions
+        if apply_filter:
+            positions = self.filter.next(positions, timestamp)
+        if self.contact is not None:
+            positions = self.contact.refine(positions, timestamp)
+        return positions
 
     def reset(self) -> None:
         self.filter.reset()
         self.optimizer.last_qpos = None
+        if self.contact is not None:
+            self.contact.reset()

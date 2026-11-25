@@ -139,7 +139,56 @@ def _parser() -> argparse.ArgumentParser:
                         help="Seconds to wait for the bridge's first hand (it must have recorded its neutral)")
     parser.add_argument("--dexemg-stale-timeout", type=float, default=1.0,
                         help="Fail when the bridge sends no hand for this long (s)")
-    parser.add_argument("--retargeter", choices=SUPPORTED_RETARGETERS, default="adaptive")
+    parser.add_argument(
+        "--retargeter",
+        choices=SUPPORTED_RETARGETERS,
+        default="adaptive",
+        help=(
+            "adaptive (default) / dexpilot: fit Sharpa to the 21 hand landmarks; joint: map the 20 joint angles "
+            "(glove ergonomics or EMG decoder) straight to Sharpa joints, table in retargeting/configs/sharpa_joint.yaml"
+        ),
+    )
+    parser.add_argument(
+        "--joint-table",
+        help="An operator's calibrated table for --retargeter joint (written by --calibrate-joints); default: the packaged one",
+    )
+    parser.add_argument(
+        "--retarget-config",
+        help=(
+            "An operator's settings for --retargeter adaptive, laid over retargeting/configs/sharpa.yaml (written by "
+            "--calibrate-retarget); also the --calibrate-joints teacher's, and where --calibrate-retarget starts"
+        ),
+    )
+    parser.add_argument(
+        "--contact-pull",
+        action="store_true",
+        help=(
+            "--retargeter joint: also draw the thumb and a finger slowly together when their pads come within 10 mm "
+            "(closes pinches the table nearly makes; ~0.25 s in and out). Off: the pads only stop at contact"
+        ),
+    )
+    parser.add_argument(
+        "--calibrate-joints",
+        metavar="OUTPUT_YAML",
+        help=(
+            "Calibrate the joint table for this operator, taught by glove teleoperation (--hand-source manus; the "
+            "teacher is --retargeter, adaptive by default): 8 guided movements, SPACE starts each, R redoes one. The "
+            "table is written to OUTPUT_YAML (the recorded pairs beside it, .pairs.npz) and previewed live until "
+            "Ctrl+C, SPACE switching between it and glove teleoperation. Use it with --retargeter joint --joint-table "
+            "OUTPUT_YAML (glove or --hand-source dexemg). Starts from --joint-table if given"
+        ),
+    )
+    parser.add_argument(
+        "--calibrate-retarget",
+        metavar="OUTPUT_YAML",
+        help=(
+            "Calibrate glove teleoperation (--retargeter adaptive) for this operator (--hand-source manus): the same 8 "
+            "guided movements as --calibrate-joints, SPACE starts each, R redoes one. The settings are written to "
+            "OUTPUT_YAML (the recorded movements beside it, .pairs.npz) and previewed live until Ctrl+C, SPACE "
+            "switching between them and the settings it started from. Use it with --retarget-config OUTPUT_YAML. "
+            "Starts from --retarget-config if given"
+        ),
+    )
     parser.add_argument(
         "--tracking-process",
         action=argparse.BooleanOptionalAction,
@@ -365,6 +414,71 @@ def _validate_args(args) -> None:
         raise SystemExit("--manus-core-host and --manus-loopback-only require --manus-mode remote")
     if args.view_only and args.screenshot_dir is not None:
         raise SystemExit("--screenshot-dir already implies a tracking-free load; drop --view-only")
+    if args.calibrate_joints is not None:
+        if args.hand_source != "manus":
+            raise SystemExit(
+                "--calibrate-joints learns the joint table from glove teleoperation: run it with --hand-source manus "
+                "(the table it writes then serves --hand-source dexemg too)"
+            )
+        if args.retargeter == "joint":
+            raise SystemExit(
+                "--calibrate-joints teaches the joint table with a landmark retargeter on the glove skeleton; "
+                "drop --retargeter joint (the teacher is --retargeter adaptive, the default)"
+            )
+        from dex_teleop.retargeting.joint import joint_retargeter_problem
+
+        problem = joint_retargeter_problem(args.hand_source, manus_backend=args.manus_backend)
+        if problem is not None:
+            raise SystemExit(problem.replace("--retargeter joint", "--calibrate-joints"))
+        if (
+            args.view_only or args.screenshot_dir is not None or args.record or args.recording_path is not None
+            or args.emg or args.emg_bridge
+        ):
+            raise SystemExit("--calibrate-joints runs on its own: no --view-only, --screenshot-dir, recording or EMG options")
+        if Path(args.calibrate_joints).expanduser().exists():
+            raise SystemExit(f"{args.calibrate_joints} already exists; give the calibration a new file name")
+    if getattr(args, "calibrate_retarget", None) is not None:
+        if args.calibrate_joints is not None:
+            raise SystemExit(
+                "--calibrate-retarget and --calibrate-joints are separate sessions; run one (its .pairs.npz serves the "
+                "other offline: fit_retarget_config.py, fit_joint_table.py --reteach)"
+            )
+        if args.hand_source != "manus":
+            raise SystemExit("--calibrate-retarget calibrates glove teleoperation: run it with --hand-source manus")
+        if args.retargeter != "adaptive":
+            raise SystemExit("--calibrate-retarget calibrates --retargeter adaptive (the default); drop --retargeter")
+        from dex_teleop.retargeting.joint import joint_retargeter_problem
+
+        problem = joint_retargeter_problem(args.hand_source, manus_backend=args.manus_backend)
+        if problem is not None:  # the glove's 20 angles are recorded with each frame (and scored in the report)
+            raise SystemExit(problem.replace("--retargeter joint", "--calibrate-retarget"))
+        if (
+            args.view_only or args.screenshot_dir is not None or args.record or args.recording_path is not None
+            or args.emg or args.emg_bridge
+        ):
+            raise SystemExit(
+                "--calibrate-retarget runs on its own: no --view-only, --screenshot-dir, recording or EMG options"
+            )
+        if Path(args.calibrate_retarget).expanduser().exists():
+            raise SystemExit(f"{args.calibrate_retarget} already exists; give the calibration a new file name")
+    if args.contact_pull and args.retargeter != "joint" and args.calibrate_joints is None:
+        raise SystemExit("--contact-pull requires --retargeter joint (or --calibrate-joints, for its preview)")
+    if args.joint_table is not None:
+        if args.retargeter != "joint" and args.calibrate_joints is None:
+            raise SystemExit("--joint-table requires --retargeter joint")
+        if not Path(args.joint_table).expanduser().is_file():
+            raise SystemExit(f"--joint-table {args.joint_table}: no such file")
+    if getattr(args, "retarget_config", None) is not None:
+        if args.retargeter != "adaptive":
+            raise SystemExit("--retarget-config requires --retargeter adaptive (the default)")
+        if not Path(args.retarget_config).expanduser().is_file():
+            raise SystemExit(f"--retarget-config {args.retarget_config}: no such file")
+    if args.retargeter == "joint" and not args.view_only and args.screenshot_dir is None:
+        from dex_teleop.retargeting.joint import joint_retargeter_problem
+
+        problem = joint_retargeter_problem(args.hand_source, manus_backend=args.manus_backend)
+        if problem is not None:
+            raise SystemExit(problem)
     if args.display == "decoder":
         args.visualize_decoder = True
     if args.emg_bridge:
@@ -477,7 +591,14 @@ def create_worker(args, articulation_source=None) -> MultiSourceTrackingWorker:
     source_key = args.hand_source
     inner = create_articulation_source(args) if articulation_source is None else articulation_source
     fixed = FixedWristSource(inner)
-    retargeter = create_hand_retargeter(args.retargeter, "sharpa", hand_side="right")
+    retargeter = create_hand_retargeter(
+        args.retargeter,
+        "sharpa",
+        hand_side="right",
+        joint_table=getattr(args, "joint_table", None) if args.retargeter == "joint" else None,
+        contact_pull=bool(getattr(args, "contact_pull", False)) and args.retargeter == "joint",
+        retarget_config=getattr(args, "retarget_config", None) if args.retargeter == "adaptive" else None,
+    )
     return MultiSourceTrackingWorker(
         sources={source_key: fixed, FIXED_WRIST_SOURCE_NAME: fixed},
         articulation_source=source_key,
@@ -589,6 +710,267 @@ def _capture_layout_cameras(env, camera_rig_name: str, output_dir: Path) -> list
     return paths
 
 
+class _JointCalibrationRun:
+    """``--calibrate-joints`` in the bench loop. While the operator goes through the guided movements the robot
+    follows glove teleoperation (the worker's landmark retargeter) and every frame pairs the glove's 20 angles with
+    that command; then the joint table is fitted, written, and drives the hand as a preview (SPACE switches between
+    it and glove teleoperation) until the bench stops."""
+
+    def __init__(self, args, *, auto: bool) -> None:
+        from dex_teleop.retargeting.joint import JointAngleRetargeter
+        from dex_teleop.retargeting.joint_calibration import TeacherCalibrationSession
+
+        self.args = args
+        self.output = Path(args.calibrate_joints).expanduser()
+        self.base = JointAngleRetargeter.from_hand_model("sharpa", "right", config_path=args.joint_table)
+        self.joint_names = self.base.joint_names
+        self.session = TeacherCalibrationSession(auto=auto)
+        self.preview = None
+        self.show_teacher = False
+        self._announced = False
+
+    def _driver_label(self, teacher: bool) -> str:
+        if teacher:
+            return "glove teleoperation (the teacher)"
+        return f"the calibrated joint table ({self.output.name})"
+
+    def _preview_command(self, snapshot):
+        return self.preview.retarget_observation(snapshot.observation)
+
+    @property
+    def calibrating(self) -> bool:
+        return self.preview is None
+
+    def handles(self, pending: str) -> bool:
+        """While calibrating SPACE and R belong to the calibration; in the preview SPACE switches the hand's driver."""
+
+        return self.calibrating or pending == "toggle"
+
+    def key(self, pending: str) -> None:
+        if not self.calibrating:
+            self.show_teacher = not self.show_teacher
+            print(f"Preview: {self._driver_label(self.show_teacher)} drives the hand")
+            return
+        message = self.session.request_capture(time.monotonic()) if pending == "toggle" else self.session.redo()
+        if message:
+            print(message)
+
+    def snapshot(self, snapshot):
+        """While calibrating, the snapshot's command (glove teleoperation) is recorded and the robot hand shows the
+        step's pose to reach instead (the free step: glove teleoperation itself); in the preview its command is the
+        calibrated table's unless SPACE switched to the teacher."""
+
+        from dataclasses import replace
+
+        from dex_teleop.retargeting.joint import angles_from_provenance
+        from dex_teleop.tracking.openxr import articulation_to_mediapipe21
+        from dex_teleop.types import MEDIAPIPE_JOINT_NAMES, RetargetedHandCommand
+
+        observation = snapshot.observation
+        if self.preview is None:
+            if not self._announced:
+                print(self.session.prompt())
+                self._announced = True
+            now = time.monotonic()
+            by_name = dict(zip(snapshot.command.joint_names, snapshot.command.joint_positions))
+            teacher = np.array([by_name[name] for name in self.joint_names])
+            # the glove skeleton too, so the calibration can be re-taught later (fit_joint_table.py --reteach)
+            landmarks = articulation_to_mediapipe21(observation.articulation).positions(MEDIAPIPE_JOINT_NAMES)
+            self.session.observe(
+                angles_from_provenance(observation.articulation.provenance), teacher, observation.timestamp, now, landmarks
+            )
+            for message in self.session.update(now):
+                print(message)
+            if self.session.finished:
+                self.preview = self._finish()
+                return snapshot
+            shown = self.session.display(now, self.joint_names)
+            if shown is None:
+                return snapshot
+            return replace(
+                snapshot,
+                command=RetargetedHandCommand(
+                    timestamp=observation.timestamp,
+                    handedness=observation.handedness,
+                    hand_model="sharpa",
+                    joint_names=self.joint_names,
+                    joint_positions=shown,
+                ),
+            )
+        if self.show_teacher:
+            return snapshot
+        return replace(snapshot, command=self._preview_command(snapshot))
+
+    def _finish(self):
+        import hashlib
+
+        import yaml
+
+        from dex_teleop.retargeting.joint import JointAngleRetargeter, default_joint_table, with_contact_pull
+        from dex_teleop.retargeting.joint_calibration import fit_joint_table_to_teacher, report_lines, save_pairs
+        from dex_teleop.retargeting.optimizer import BaseOptimizer
+
+        steps = [self.session.data[step.key] for step in self.session.steps]
+        base_path = Path(self.args.joint_table).expanduser() if self.args.joint_table else default_joint_table()
+        print("Fitting the joint table to glove teleoperation...")
+        config, predictions = fit_joint_table_to_teacher(
+            self.base.config,
+            self.base.joint_names,
+            steps,
+            lower=self.base.lower,
+            upper=self.base.upper,
+            metadata={
+                "teacher_retargeter": self.args.retargeter,
+                "teacher_retarget_config": getattr(self.args, "retarget_config", None),
+                "manus_calibration": self.args.manus_calibration,
+                "base_table": str(base_path),
+                "base_table_sha256": hashlib.sha256(base_path.read_bytes()).hexdigest(),
+            },
+        )
+        self.output.parent.mkdir(parents=True, exist_ok=True)
+        self.output.write_text(
+            "# Joint table calibrated by launch_hand_bench.py --calibrate-joints (taught by glove teleoperation);\n"
+            "# use it with --retargeter joint --joint-table.\n"
+            + yaml.safe_dump(config, sort_keys=False, default_flow_style=None)
+        )
+        pairs = self.output.with_suffix(".pairs.npz")
+        save_pairs(pairs, self.base.joint_names, steps)
+        errors = config["calibration"]["error_vs_teacher_deg"]["held_out"]
+        thumb = [value for key, value in errors.items() if key.startswith("thumb")]
+        fingers = [value for key, value in errors.items() if not key.startswith("thumb") and key != "pinky_CMC"]
+        print(
+            f"Calibration saved: {self.output} (pairs: {pairs.name}). Error against glove teleoperation on stretches "
+            f"the fit did not see: fingers {np.mean(fingers):.1f} deg, thumb {np.mean(thumb):.1f} deg "
+            f"(worst {max(errors, key=errors.get)} {max(errors.values()):.1f})"
+        )
+        defaults = BaseOptimizer.ROBOT_CONFIGS["sharpa"]
+        urdf = Path(__file__).resolve().parents[1] / "retargeting" / defaults["urdf_subdir"] / defaults["urdf_file"]["right"]
+        for line in report_lines(config, self.base.joint_names, predictions, urdf):
+            print(line)
+        print(
+            f"Previewing the calibrated table (SPACE switches to glove teleoperation and back; Ctrl+C exits). "
+            f"Use it with: --retargeter joint --joint-table {self.output}"
+        )
+        preview = with_contact_pull(config) if getattr(self.args, "contact_pull", False) else config
+        return JointAngleRetargeter("sharpa", preview, "right", config_name=str(self.output))
+
+
+class _RetargetCalibrationRun(_JointCalibrationRun):
+    """``--calibrate-retarget`` in the bench loop: the guided movements of ``--calibrate-joints`` (the robot hand shows
+    each step's poses; every frame's glove skeleton, angles and glove teleoperation command are recorded), then glove
+    teleoperation's settings for this operator are fitted (``retargeting/landmark_calibration.py``), written, and drive
+    the hand as a preview (SPACE switches to the settings the session started from) until the bench stops. The before /
+    after report re-runs glove teleoperation over every recorded frame (about a minute), so it runs in a separate
+    process (``scripts/fit_retarget_config.py --report-only``) and prints to the same terminal when done."""
+
+    def __init__(self, args, *, auto: bool) -> None:
+        from dex_teleop.retargeting.joint_calibration import TeacherCalibrationSession
+        from dex_teleop.retargeting.retargeter import LandmarkRetargeter
+
+        self.args = args
+        self.output = Path(args.calibrate_retarget).expanduser()
+        self.start_config = Path(args.retarget_config).expanduser() if getattr(args, "retarget_config", None) else None
+        self.start = LandmarkRetargeter.from_hand_model("sharpa", "right", operator_config=self.start_config)
+        self.joint_names = self.start.joint_names
+        self.session = TeacherCalibrationSession(auto=auto)
+        self.preview = None
+        self.show_teacher = False
+        self._announced = False
+        self._previewed = None  # (hand frame timestamp, command): one solve per hand frame, not per simulator step
+        self.report_process = None
+
+    def _driver_label(self, teacher: bool) -> str:
+        if teacher:
+            start = self.start_config.name if self.start_config else "configs/sharpa.yaml"
+            return f"glove teleoperation with the settings the calibration started from ({start})"
+        return f"glove teleoperation with the calibrated settings ({self.output.name})"
+
+    def _preview_command(self, snapshot):
+        from dex_teleop.tracking.openxr import observation_to_hand_frame
+
+        frame = snapshot.frame if snapshot.frame is not None else observation_to_hand_frame(snapshot.observation)
+        if self._previewed is None or self._previewed[0] != frame.timestamp:
+            self._previewed = (frame.timestamp, self.preview.retarget(frame))
+        return self._previewed[1]
+
+    def _finish(self):
+        import datetime as _dt
+        import hashlib
+
+        import yaml
+
+        from dex_teleop.retargeting.joint_calibration import save_pairs
+        from dex_teleop.retargeting.landmark_calibration import (
+            operator_settings,
+            threshold_lines,
+            write_operator_file,
+        )
+        from dex_teleop.retargeting.retargeter import LandmarkRetargeter
+
+        def fingerprint(path: Path) -> dict[str, str]:
+            return {"file": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+        steps = [self.session.data[step.key] for step in self.session.steps]
+        print("Fitting glove teleoperation's settings to the guided movements...")
+        settings, measured, notes = operator_settings(steps)
+        before = self.start.config["retarget"]["pinch_thresholds"]
+        start = {}
+        if self.start_config is not None:
+            start = dict((yaml.safe_load(self.start_config.read_text()) or {}).get("retarget") or {})
+        pairs = self.output.with_suffix(".pairs.npz")
+        record = {
+            "created": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "manus_calibration": self.args.manus_calibration,
+            "pairs": str(pairs),
+            "base_config": fingerprint(Path(__file__).resolve().parents[1] / "retargeting" / "configs" / "sharpa.yaml"),
+            "start_operator_config": None if self.start_config is None else fingerprint(self.start_config),
+            "measured_mm": measured,
+            "pinch_thresholds_before": before,
+            "notes": notes,
+        }
+        write_operator_file(
+            self.output, {**start, **settings}, record, written_by="launch_hand_bench.py --calibrate-retarget"
+        )
+        save_pairs(pairs, self.joint_names, steps)
+        print(f"Calibration saved: {self.output} (recorded movements: {pairs.name})")
+        for line in threshold_lines(measured, before, settings["pinch_thresholds"]):
+            print(line)
+        for note in notes:
+            print(f"  note: {note}")
+        unchanged = all(
+            float(settings["pinch_thresholds"][finger][key]) == float(before[finger][key])
+            for finger in settings["pinch_thresholds"]
+            for key in ("d1", "d2")
+        )
+        if unchanged:
+            print("Nothing to change: every touch already sits inside pinch mode with the settings it started from.")
+        else:
+            self._start_report(pairs)
+        print(
+            "Previewing the calibrated settings (SPACE switches to the settings the calibration started from and back; "
+            f"Ctrl+C exits). Use them with: --retarget-config {self.output}"
+        )
+        return LandmarkRetargeter.from_hand_model("sharpa", "right", operator_config=self.output)
+
+    def _start_report(self, pairs: Path) -> None:
+        import shlex
+        import subprocess
+        import sys
+
+        script = Path(__file__).resolve().parents[3] / "scripts" / "fit_retarget_config.py"
+        command = [sys.executable, "-u", str(script), str(pairs), "--report-only", "--retarget-config", str(self.output)]
+        if self.start_config is not None:
+            command += ["--against", str(self.start_config)]
+        if not script.is_file():
+            print(f"For the before / after report run: python {shlex.join(command[2:])}")
+            return
+        print(
+            "The before / after report re-runs glove teleoperation over every recorded frame in a separate process and "
+            f"prints here in about a minute ({shlex.join(['python', *command[2:]])})"
+        )
+        self.report_process = subprocess.Popen(command)
+
+
 def _hold_reset_pose(robot, reset_positions) -> None:
     robot.set_joint_positions(reset_positions)
     robot.keep_still()
@@ -691,15 +1073,22 @@ def set_recording_metadata(
             "articulation_to_wrist": None,
         },
     )
-    suffix = f"{HAND_MODEL}_{HAND_SIDE}_dexpilot.yaml" if args.retargeter == "dexpilot" else f"{HAND_MODEL}.yaml"
+    suffix = {
+        "dexpilot": f"{HAND_MODEL}_{HAND_SIDE}_dexpilot.yaml",
+        "joint": f"{HAND_MODEL}_joint.yaml",
+    }.get(args.retargeter, f"{HAND_MODEL}.yaml")
     config_path = Path(__file__).resolve().parents[1] / "retargeting" / "configs" / suffix
+    if args.retargeter == "joint" and getattr(args, "joint_table", None):
+        config_path = Path(args.joint_table).expanduser()
     session.set_stream_metadata(
         worker.retargeting_stream,
         {
             "backend": args.retargeter,
+            "contact_pull": bool(getattr(args, "contact_pull", False)),
             "hand_model": HAND_MODEL,
             "handedness": HAND_SIDE,
             "configuration": _file_fingerprint(config_path),
+            "operator_configuration": _file_fingerprint(getattr(args, "retarget_config", None)),
         },
     )
 
@@ -887,6 +1276,19 @@ def run_bench(
             f"Waiting for the first {source_label} hand frame (wrist tracking disabled; fingers only). "
             f"Press SPACE to pause/resume, {reset_hint}, B to switch views; Ctrl+C exits."
         )
+        calibration = None
+        if getattr(args, "calibrate_joints", None):
+            calibration = _JointCalibrationRun(args, auto=gm.HEADLESS)
+            title = "Joint calibration, taught by glove teleoperation"
+        elif getattr(args, "calibrate_retarget", None):
+            calibration = _RetargetCalibrationRun(args, auto=gm.HEADLESS)
+            title = "Glove teleoperation calibration"
+        if calibration is not None:
+            print(
+                f"{title}: the robot hand shows each step's poses, reach them "
+                "with your hand (SPACE starts a step, R redoes one); in the last step it follows you."
+                + (" Headless: every step starts by itself." if gm.HEADLESS else "")
+            )
         started = time.monotonic()
         last_wait_message = started
         live = False
@@ -900,6 +1302,9 @@ def run_bench(
         while (args.steps <= 0 or steps < args.steps) and not shutdown.requested:
             pending = control["pending"]
             control["pending"] = None
+            if calibration is not None and pending is not None and calibration.handles(pending):
+                calibration.key(pending)
+                pending = None
             if pending == "toggle":
                 control["engaged"] = not control["engaged"]
                 print(
@@ -955,6 +1360,8 @@ def run_bench(
                 idle_step()
                 steps += 1
                 continue
+            if calibration is not None:
+                snapshot = calibration.snapshot(snapshot)
             action = adapter.action(snapshot)
             sim_time_before_s = float(og.sim.current_time)
             action_apply_monotonic_ns = time.monotonic_ns()

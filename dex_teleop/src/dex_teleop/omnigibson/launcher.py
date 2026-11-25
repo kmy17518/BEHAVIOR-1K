@@ -261,6 +261,28 @@ def add_tracking_arguments(parser: argparse.ArgumentParser) -> argparse.Argument
         "--retargeter", choices=SUPPORTED_RETARGETERS, default="adaptive"
     )
     parser.add_argument(
+        "--contact-pull",
+        action="store_true",
+        help=(
+            "--retargeter joint: also draw the thumb and a finger slowly together when their pads come within 10 mm; "
+            "off: the pads only stop at contact"
+        ),
+    )
+    parser.add_argument(
+        "--joint-table",
+        help=(
+            "An operator's calibrated table for --retargeter joint (launch_hand_bench.py --calibrate-joints); "
+            "default: the packaged one"
+        ),
+    )
+    parser.add_argument(
+        "--retarget-config",
+        help=(
+            "An operator's settings for --retargeter adaptive, laid over retargeting/configs/<hand model>.yaml "
+            "(scripts/fit_retarget_config.py)"
+        ),
+    )
+    parser.add_argument(
         "--tracking-process",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -1025,6 +1047,31 @@ def _validate_manus_selection(args, selection: TrackingSelection) -> None:
     """Reject unsafe or unused MANUS option combinations before Kit starts."""
 
     _validate_dexemg_vive_selection(args, selection)
+    if args.retargeter == "joint":
+        from dex_teleop.retargeting.joint import joint_retargeter_problem
+
+        problem = joint_retargeter_problem(
+            selection.hand_source,
+            manus_backend=args.manus_backend,
+            hand_model=args.hand_model,
+            hand_side=args.hand,
+        )
+        if problem is not None:
+            raise SystemExit(problem)
+    if getattr(args, "contact_pull", False) and args.retargeter != "joint":
+        raise SystemExit("--contact-pull requires --retargeter joint")
+    joint_table = getattr(args, "joint_table", None)
+    if joint_table is not None:
+        if args.retargeter != "joint":
+            raise SystemExit("--joint-table requires --retargeter joint")
+        if not Path(joint_table).expanduser().is_file():
+            raise SystemExit(f"--joint-table {joint_table}: no such file")
+    retarget_config = getattr(args, "retarget_config", None)
+    if retarget_config is not None:
+        if args.retargeter != "adaptive":
+            raise SystemExit("--retarget-config requires --retargeter adaptive (the default)")
+        if not Path(retarget_config).expanduser().is_file():
+            raise SystemExit(f"--retarget-config {retarget_config}: no such file")
 
     manus_selected = (
         "manus" in selection.articulation_sources or "manus" in selection.wrist_sources
@@ -1152,7 +1199,12 @@ def _create_worker(
         articulation_source=selection.hand_source,
         wrist_source=selection.wrist_source,
         retargeter=create_hand_retargeter(
-            args.retargeter, args.hand_model, hand_side=args.hand
+            args.retargeter,
+            args.hand_model,
+            hand_side=args.hand,
+            joint_table=getattr(args, "joint_table", None),
+            contact_pull=bool(getattr(args, "contact_pull", False)),
+            retarget_config=getattr(args, "retarget_config", None),
         ),
         handedness=Handedness(args.hand),
         record_articulation_sources=selection.record_hand_sources,
@@ -1386,21 +1438,24 @@ def _set_hand_tracking_metadata(
         },
     )
 
-    suffix = (
-        f"{args.hand_model}_{args.hand}_dexpilot.yaml"
-        if args.retargeter == "dexpilot"
-        else f"{args.hand_model}.yaml"
-    )
+    suffix = {
+        "dexpilot": f"{args.hand_model}_{args.hand}_dexpilot.yaml",
+        "joint": f"{args.hand_model}_joint.yaml",
+    }.get(args.retargeter, f"{args.hand_model}.yaml")
     config_path = (
         Path(__file__).resolve().parents[1] / "retargeting" / "configs" / suffix
     )
+    if args.retargeter == "joint" and getattr(args, "joint_table", None):
+        config_path = Path(args.joint_table).expanduser()
     session.set_stream_metadata(
         worker.retargeting_stream,
         {
             "backend": args.retargeter,
+            "contact_pull": bool(getattr(args, "contact_pull", False)),
             "hand_model": args.hand_model,
             "handedness": args.hand,
             "configuration": _file_fingerprint(config_path),
+            "operator_configuration": _file_fingerprint(getattr(args, "retarget_config", None)),
         },
     )
 

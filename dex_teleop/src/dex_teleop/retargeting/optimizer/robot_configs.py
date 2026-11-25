@@ -55,6 +55,16 @@ ROBOT_CONFIGS = {
         "urdf_file": {"right": "right_sharpa_wave.urdf", "left": "left_sharpa_wave.urdf"},
         "num_fingers": 5,
         "neutral_qpos": [0.0] * 22,
+        # Fingertip pad collision hulls of the right hand (the simulator's convex pad meshes, in each elastomer
+        # link frame), thumb first; used by the optional pad overlap term (w_pad).
+        "pad_hulls": {
+            "file": "right_pad_hulls.json",
+            "links": [f"right_{finger}_elastomer" for finger in ("thumb", "index", "middle", "ring", "pinky")],
+            "shapes": ["thumb", "finger", "finger", "finger", "finger"],
+            # each pad's last joint: flexing it moves the pad toward its face, which gives the pad's outward normal
+            # (the optional pad facing term, w_face)
+            "flex_joints": ["right_thumb_IP", "right_index_DIP", "right_middle_DIP", "right_ring_DIP", "right_pinky_DIP"],
+        },
     },
     "wuji": {
         "origin_link": "right_palm_link",

@@ -49,6 +49,7 @@ dex_teleop = [
   "native/manus_bridge/*.sh",
   "retargeting/configs/*.yaml",
   "retargeting/urdf/**/*.urdf",
+  "retargeting/urdf/**/*.json",
 ]
 
 [tool.pytest.ini_options]

@@ -247,6 +247,29 @@ the bridge (runbook, "Testing without hardware") and point the viewer at it. Thi
 `--display decoder` panel: that panel runs Meta's public VEMG2Pose model inside Isaac Sim, not the bridge's
 decoder. The viewer was checked against a replayed take; it has not been run with the real band yet.
 
+### Joint retargeter: the 20 angles straight to Sharpa (glove or EMG, no hand model)
+
+`--retargeter joint` maps the 20 joint angles (the glove's, or the EMG decoder's, which outputs the same angles)
+straight to the 22 Sharpa joints with a per-operator table, then stops the thumb and finger pads at contact so they
+never press into each other. Calibrate the table once with the glove on (8 guided movements: the robot hand shows
+each pose to reach, SPACE starts a step, R redoes one; glove teleoperation teaches the table), then use it with the
+glove, with EMG, or in `launch_og.py` on the ARAT tasks:
+
+```bash
+python dex_teleop/scripts/launch_hand_bench.py --hand-source manus --manus-calibration /path/to/right-hand.mcal \
+  --calibrate-joints ~/emg_teleop_data/joint_table_<operator>.yaml
+python dex_teleop/scripts/launch_hand_bench.py --hand-source dexemg --stale-frame-policy hold \
+  --retargeter joint --joint-table ~/emg_teleop_data/joint_table_<operator>.yaml
+python dex_teleop/scripts/launch_og.py --config dexemg --arm tianji --task <arat task> \
+  --retargeter joint --joint-table ~/emg_teleop_data/joint_table_<operator>.yaml
+```
+
+`--contact-pull` also draws pinches that come within 10 mm slowly closed (off by default). A calibration's
+`.pairs.npz` can be refitted offline with `dex_teleop/scripts/fit_joint_table.py` (`--reteach` after changing
+`retargeting/configs/sharpa.yaml`). Glove teleoperation itself has a per-operator calibration too
+(`--calibrate-retarget` / `--retarget-config`). Both, with measurements and known limits, are in
+`docs/emg-teleop-runbook.md`.
+
 ## 7. Record a session, with or without the EMG wristband
 
 ```bash
@@ -298,7 +321,7 @@ the ARAT launcher and its replay/analysis tools use:
 /data/demo_N/{action,state,...}       22 finger targets per step + serialized simulator state
 /hand_tracking/articulation_streams   native-rate glove/Quest articulation (articulation.manus | articulation.quest)
 /hand_tracking/wrist_streams          wrist.fixed_wrist (constant; the bench holds the wrist)
-/hand_tracking/retargeting_streams    adaptive.<source>+fixed_wrist Sharpa joint results
+/hand_tracking/retargeting_streams    <retargeter>.<source>+fixed_wrist Sharpa joint results (e.g. adaptive.manus)
 /hand_tracking/action_alignment       exact stream rows behind every action
 /human_hand_pose/demo_N               action-aligned 21 landmarks (raw_available is false: no Quest wrist)
 /action_timing/demo_N                 monotonic clock before/after each env.step

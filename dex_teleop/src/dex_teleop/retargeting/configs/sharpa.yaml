@@ -34,6 +34,45 @@ retarget:
     ring:   [1.0, 1.0, 1.0]
     pinky:  [1.05, 1.15, 1.15]
 
+  # Shape: every finger segment (base->PIP, PIP->DIP, DIP->tip) points like the human's, in every mode,
+  # so the robot bends at the same joints (round thumb-index pinch instead of a straight index with a
+  # hooked tip). 0 = off, the solver as before. 10 tried on the 2026-11-13 glove recording.
+  w_shape: 10.0
+  # Pinch contact: while a finger pinches (its alpha above), the robot thumb tip -> finger tip vector
+  # follows the human's, so the shape term does not leave the tips short of each other. 0 = off.
+  # 5 to 40 gave the same tip gaps on the 2026-11-13 and 2026-11-24 recordings.
+  w_pinch: 10.0
+  # Pad overlap: the thumb pad and each finger pad (the simulator's collision hulls, urdf/sharpa/
+  # right_pad_hulls.json) may overlap by at most pad_overlap_allowance (cm); deeper costs w_pad * depth^2.
+  # Stops a ring/pinky pinch pressing into the thumb (10 mm deep without it). 0 = off. Right hand only
+  # (ignored, with a warning, for the left hand).
+  # The bench and the simulator load the Sharpa with self_collisions False, so nothing else keeps the pads apart.
+  # Measured on thumb_poses_1124_213815.hdf5 (2026-11-24): off, the thumb pad sinks into the ring / pinky / middle
+  # pad by up to 12 / 9 / 4 mm (13.6% of frames > 2 mm; for the ring the two distal segments cross at ~90 deg,
+  # 12 mm back from both tips, while the tip points match the glove's); at 300, up to 3.8 mm (0.1%), for ~1 ms more
+  # per solve (median 6.1 -> 7.1 ms).
+  w_pad: 300.0
+  pad_overlap_allowance: 0.0
+  # Pad facing: while a finger tip-pinches the thumb (the human thumb tip within face_thresholds of its tip, cm;
+  # a key pinch on the side of the index is farther), the thumb pad and that finger's pad turn to face each other.
+  # The terms above match points and directions only, so without it the pads met wherever they first touched:
+  # on thumb_poses_1124_213815.hdf5 (2026-11-24) 0% of the thumb-index / middle / ring / pinky contacts were
+  # pad to pad (the side of the finger, or the tip end); with 30 and the ring x10: 100 / 100 / 92 / 100%, deepest
+  # pad sinking 0.1 / 0.2 / 0.2 / 0.3 mm, as many contact frames as before. The ring needs the stronger pull (its
+  # tip direction and shape terms hold it at the side: 30 alone left it at 5%); 300 for every finger kept the index
+  # and middle from closing. Costs ~2.6 ms per solve (median 7.0 -> 9.6, p95 28 -> 37 ms). 0 = off.
+  # Off (2026-11-25): on Sharpa the pads only face each other with the thumb's middle joint bent backwards (to its
+  # -30 deg limit; 50% of the thumb sweep / key pinch / pinch frames of the v3 calibration bent back by more than
+  # 5 deg). With that bend forbidden (clamp_joint_lower below) it reached 0-6% pad-to-pad at 3-10, and at 30 lost the
+  # ring pinch, while the thumb followed the operator's thumb less (bending r 0.86 at 10, 0.96 off). A natural thumb
+  # was asked for over pad-to-pad contact.
+  w_face: 0.0
+  face_finger_scale: {ring: 10.0}
+  face_thresholds: {d1: 1.5, d2: 2.5}
+  # A thumb that bends like a human one: Sharpa's thumb MCP reaches -30 deg (bent backwards), which the shape, pinch
+  # and facing terms used to put the tip in place; a human thumb barely hyperextends there. 0 = no backward bend.
+  clamp_joint_lower: {thumb_MCP_FE: 0.0}
+
   # Pinch distance thresholds (cm) for each finger
   # d < d1: TipDirVec mode (α=1), d > d2: FullHandVec mode (α=0)
   pinch_thresholds:
@@ -52,6 +91,18 @@ retarget:
   # seconds of capture time so the smoothing does not change with the retarget rate
   lp_alpha: 0.2
   lp_reference_hz: 60.0
+
+# Pad contact after the low-pass filter (retargeting/contact.py, the step --retargeter joint runs after its table):
+# the filter blends joint angles, and a blend of the open hand and a pinch can pass through the thumb, which the
+# solver's pad term (w_pad) never sees. On every step of the v3 / v6 / v8 calibrations (2026-11-24/25) the solver held
+# each pad within 0.5 mm while the filtered command sank the ring 10.1 / 9.5 / 6.0 mm into the thumb as it closed. With
+# this step: 0.5 mm at most, the ring touching (within 1 mm) through 97-99% of its held touches (74-90% before), no
+# extra time. An overlap within allowance_mm, as the solver leaves it, is left alone; at 0 the step ran on every touch
+# frame (pinches median 20 -> 40 ms per frame). Right Sharpa only (skipped, with a warning, for the left hand).
+# enabled: false = the filter's output as it is.
+contact:
+  enabled: true
+  allowance_mm: 0.5
 
 render:
   camera:

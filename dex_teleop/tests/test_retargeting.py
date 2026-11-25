@@ -218,3 +218,153 @@ def test_dexpilot_rich_observation_rejects_an_unconfigured_local_basis():
 
     with pytest.raises(ValueError, match="ArticulationFrameTransform"):
         retargeter.retarget_observation(FusedHandObservation(articulation, wrist))
+
+
+def _joint_observation(provenance, timestamp=1.0):
+    articulation = HandArticulationSample(
+        timestamp=timestamp,
+        handedness=Handedness.RIGHT,
+        joint_positions=dict(zip(MEDIAPIPE_JOINT_NAMES, LANDMARKS, strict=True)),
+        source="manus_integrated",
+        schema="mediapipe21",
+        coordinate_frame=OPENXR_ANATOMICAL_WRIST_FRAME,
+        provenance=provenance,
+    )
+    wrist = WristPoseSample(
+        timestamp=timestamp,
+        handedness=Handedness.RIGHT,
+        position=np.zeros(3),
+        quaternion_xyzw=np.array([0.0, 0.0, 0.0, 1.0]),
+        source="fixed",
+        anatomical_frame=OPENXR_ANATOMICAL_WRIST_FRAME,
+    )
+    return FusedHandObservation(articulation, wrist)
+
+
+def _glove_provenance(**degrees):
+    import json
+
+    from dex_teleop.tracking.manus_python_bridge import ERGONOMICS_ORDER, ERGONOMICS_ORDER_VERSION
+
+    angles = [float(degrees.get(name, 0.0)) for name in ERGONOMICS_ORDER]
+    return {"ergonomics_deg": json.dumps(angles), "ergonomics_order_version": ERGONOMICS_ORDER_VERSION}
+
+
+def test_joint_retargeter_commands_the_adaptive_joint_order():
+    joint = create_hand_retargeter("joint", "sharpa", "right")
+    adaptive = create_hand_retargeter("adaptive", "sharpa", "right")
+
+    assert joint.joint_names == adaptive.joint_names
+
+
+def test_joint_retargeter_maps_glove_ergonomics_to_sharpa_joints():
+    retargeter = create_hand_retargeter("joint", "sharpa", "right")
+    provenance = _glove_provenance(
+        ThumbCMCSpread=10.0,  # SDK slot 0 is the CMC spread, decoder slot 1
+        ThumbCMCStretch=30.0,
+        IndexMCPSpread=5.0,
+        IndexMCPStretch=40.0,
+        IndexPIPStretch=-15.0,  # below Sharpa's PIP limit (0)
+        PinkyMCPSpread=-9.0,
+        PinkyPIPStretch=170.0,  # above Sharpa's PIP limit (100 deg)
+    )
+
+    command = retargeter.retarget_observation(_joint_observation(provenance))
+    degrees = dict(zip(command.joint_names, np.degrees(command.joint_positions)))
+
+    assert command.hand_model == "sharpa" and len(command.joint_names) == 22
+    assert degrees["right_index_MCP_FE"] == pytest.approx(40.0)
+    assert degrees["right_index_PIP"] == pytest.approx(0.0)
+    pinky_pip = command.joint_names.index("right_pinky_PIP")
+    assert command.joint_positions[pinky_pip] == pytest.approx(retargeter.upper[pinky_pip])
+    assert degrees["right_pinky_PIP"] == pytest.approx(100.0, abs=0.01)
+    cmc = command.joint_names.index("right_pinky_CMC")  # cups with the curled pinky, within its limits
+    assert retargeter.lower[cmc] <= command.joint_positions[cmc] <= retargeter.upper[cmc] + 1e-9
+
+
+def test_packaged_joint_table_turns_spread_toward_the_thumb_into_sharpa_spread_toward_the_thumb():
+    from dex_teleop.retargeting.joint import angles_from_provenance
+
+    retargeter = create_hand_retargeter("joint", "sharpa", "right")
+    for finger in ("Index", "Middle", "Ring", "Pinky"):
+        pose = {f"{finger}MCPStretch": 20.0}  # far enough from Sharpa's +-20 deg spread limits
+        k = retargeter.joint_names.index(f"right_{finger.lower()}_MCP_AA")
+        neutral = retargeter.map_angles(angles_from_provenance(_glove_provenance(**pose, **{f"{finger}MCPSpread": 0.0})))
+        thumbward = retargeter.map_angles(angles_from_provenance(_glove_provenance(**pose, **{f"{finger}MCPSpread": 5.0})))
+        # glove + = toward the thumb; Sharpa + = away from it
+        assert thumbward[k] < neutral[k] - np.radians(4.0)
+
+
+def test_joint_table_mixes_several_angles_and_reorders_the_glove_thumb():
+    from pathlib import Path
+
+    import yaml
+
+    from dex_teleop.retargeting.joint import JointAngleRetargeter
+
+    path = Path(__file__).resolve().parents[1] / "src/dex_teleop/retargeting/configs/sharpa_joint.yaml"
+    config = yaml.safe_load(path.read_text())
+    config["joints"]["right_thumb_CMC_FE"] = {"angles": {"THUMB_CMC_FE": -1.0, "THUMB_CMC_AA": 0.5}, "offset_deg": 40.0}
+    config["joints"]["right_thumb_CMC_AA"] = {"angle": "THUMB_CMC_AA"}
+    retargeter = JointAngleRetargeter("sharpa", config, "right")
+
+    # SDK slot 0 is ThumbCMCSpread, which the decoder order calls THUMB_CMC_AA
+    command = retargeter.retarget_observation(_joint_observation(_glove_provenance(ThumbCMCStretch=30.0, ThumbCMCSpread=10.0)))
+    degrees = dict(zip(command.joint_names, np.degrees(command.joint_positions)))
+
+    assert degrees["right_thumb_CMC_FE"] == pytest.approx(-30.0 + 5.0 + 40.0)
+    assert degrees["right_thumb_CMC_AA"] == pytest.approx(10.0)
+    config["joints"]["right_thumb_IP"] = {"angle": "THUMB_IP_FE", "angles": {"THUMB_IP_FE": 1.0}}
+    with pytest.raises(ValueError, match="together with"):
+        JointAngleRetargeter("sharpa", config, "right")
+
+
+def test_packaged_joint_table_moves_every_sharpa_thumb_joint():
+    from dex_teleop.retargeting.joint import angles_from_provenance
+
+    retargeter = create_hand_retargeter("joint", "sharpa", "right")
+    thumb = [k for k, name in enumerate(retargeter.joint_names) if "thumb" in name]
+    rest = retargeter.map_angles(angles_from_provenance(_glove_provenance(ThumbCMCStretch=35.0, ThumbCMCSpread=10.0)))
+    across = retargeter.map_angles(
+        angles_from_provenance(
+            _glove_provenance(ThumbCMCStretch=20.0, ThumbCMCSpread=30.0, ThumbMCPStretch=40.0, ThumbIPStretch=50.0)
+        )
+    )
+
+    assert np.all(np.abs(across[thumb] - rest[thumb]) > np.radians(3.0))
+
+
+def test_joint_retargeter_maps_decoder_angles_like_the_same_glove_angles():
+    import json
+
+    from dex_teleop.emg.hand_model import manus_ergonomics_to_decoder_rad
+
+    glove = _glove_provenance(ThumbCMCSpread=12.0, ThumbIPStretch=25.0, RingMCPStretch=55.0, MiddleMCPSpread=-4.0)
+    decoder = {"angles_rad_json": json.dumps(manus_ergonomics_to_decoder_rad(json.loads(glove["ergonomics_deg"])).tolist())}
+
+    from_glove = create_hand_retargeter("joint", "sharpa", "right").retarget_observation(_joint_observation(glove))
+    from_decoder = create_hand_retargeter("joint", "sharpa", "right").retarget_observation(_joint_observation(decoder))
+
+    np.testing.assert_allclose(from_decoder.joint_positions, from_glove.joint_positions, atol=1e-12)
+
+
+def test_joint_retargeter_waits_for_angles_holds_them_and_rejects_a_source_without_any():
+    retargeter = create_hand_retargeter("joint", "sharpa", "right")
+    opened = retargeter.retarget_observation(_joint_observation(None, timestamp=1.0))
+    np.testing.assert_allclose(opened.joint_positions, 0.0)
+    retargeter._first_missing -= retargeter.missing_angles_timeout + 1.0
+    with pytest.raises(ValueError, match="carry no joint angles"):
+        retargeter.retarget_observation(_joint_observation(None, timestamp=1.1))
+
+    retargeter = create_hand_retargeter("joint", "sharpa", "right")
+    closed = retargeter.retarget_observation(_joint_observation(_glove_provenance(IndexMCPStretch=60.0), timestamp=1.0))
+    held = retargeter.retarget_observation(_joint_observation(None, timestamp=1.1))
+    np.testing.assert_allclose(held.joint_positions, closed.joint_positions)
+
+
+def test_joint_retargeter_rejects_landmark_only_frames():
+    retargeter = create_hand_retargeter("joint", "sharpa", "right")
+    frame = observation_to_hand_frame(_joint_observation(_glove_provenance()))
+
+    with pytest.raises(TypeError, match="landmarks only"):
+        retargeter.retarget(frame)

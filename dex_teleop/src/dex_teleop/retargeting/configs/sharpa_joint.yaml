@@ -1,0 +1,110 @@
+# Direct joint-space retargeting (--retargeter joint): the 20 human joint angles -> the 22 Sharpa joints, no landmarks
+# and no hand model. This is the packaged default; an operator's own table comes from the hand bench's
+# --calibrate-joints (or scripts/fit_joint_table.py) and is used with --joint-table. The rows below were fitted to glove
+# teleoperation as it was on 2026-11-24 (before the shape, pinch and pad terms of configs/sharpa.yaml and the thumb's
+# range limit), so calibrate before relying on them; calibration adds the thumb and finger product terms by itself.
+#
+# The angles are the MANUS ergonomics convention the EMG decoder is trained on, in radians, in the decoder's order
+# (dex_teleop.emg.hand_model.ANGLE_NAMES). The glove streams them (--hand-source manus, python backend) and the
+# decoder outputs them (--hand-source dexemg).
+#
+#   sharpa joint = clip(sum of gain * angle + sum of gain * angle_i * angle_j + offset_deg, joint limits)
+#
+# One angle:      {angle: NAME, gain: g, offset_deg: o}      (gain defaults to 1)
+# Several angles: {angles: {NAME: g1, NAME2: g2}, offset_deg: o}
+# Products:       {angles: {...}, products: {"NAME*NAME2": g}, offset_deg: o}
+# No angle:       {angle: null, offset_deg: o}                (the joint holds offset_deg)
+# Joint limits: the URDF's, with configs/sharpa.yaml's clamp_joint_lower (the thumb MCP at 0 deg or more).
+#
+# Fingers (2026-11-24): signs from forward kinematics of right_sharpa_wave.urdf and the glove labels of the aligned
+# take arat_grasp_all_right_030_OP02 and its neutral.
+# - Flexion (MCP_FE, PIP, DIP): positive bends toward the palm on both sides -> gain +1.
+# - Spread (MCP_AA): the glove's positive is toward the thumb (it follows the glove skeleton's sideways tilt of the
+#   proximal phalanx, r = +0.96 index); Sharpa's positive moves the fingertip away from the thumb -> gain about -1.
+#   As the hand closes the glove reports index, middle and ring turning toward the thumb but not the pinky; copied
+#   onto Sharpa's parallel fingers with gain -1 alone, every gap between neighbours opened (index-middle +2.8 ->
+#   +6.0 deg). So each spread row is fitted, like the thumb rows below, from its finger's spread, MCP and PIP
+#   flexion to what glove teleoperation commanded (same recording). Held-out error, deg: index 0.4, middle 2.2,
+#   ring 0.6, pinky 1.5 (gain -1 alone: 5.3 / 4.1 / 6.9 / 7.5). Glove teleoperation itself opens the ring-pinky
+#   gap as the hand closes (-0.5 -> +9.7 deg), and so does this table.
+# - pinky_CMC (palm cupping, Sharpa only): glove teleoperation cups the palm toward the thumb for a thumb-pinky pinch
+#   (14.9 deg, near its 15 deg limit; held at 0 the thumb tip stayed 26 mm from the pinky tip); fitted from the
+#   pinky's and the thumb's angles.
+#
+# Thumb (2026-11-24): the glove's thumb axes are not Sharpa's (Sharpa's thumb lies in the palm plane at zero, 56 deg
+# out from the index), so one angle per joint cannot oppose it. For a pinch glove teleoperation also places the thumb
+# where the target finger is, so each thumb joint is fitted from the thumb's 4 angles and the knuckle and middle-joint
+# flexion of the 4 fingers to what glove teleoperation (--retargeter adaptive on the glove skeleton) commanded, on
+# ~/emg_teleop_data/thumb_poses_1124_213815.hdf5 (2,571 frames, 35 s, one operator), by the same fit as
+# --calibrate-joints. Held-out (1 s segments, 4 folds) error against adaptive, deg, thumb angles only -> with the
+# fingers: CMC_FE 2.2 -> 1.4, CMC_AA 1.1 -> 0.5, MCP_FE 3.2 -> 1.9, MCP_AA 2.1 -> 1.7, IP 0.8 -> 0.5. Closest thumb
+# tip to fingertip, index / middle / ring / pinky, mm: adaptive 13 / 12 / 18 / 10, this table 11 / 15 / 19 / 14
+# (thumb angles only, pinky_CMC held at 0: 14 / 14 / 18 / 27). An operator's own table: --calibrate-joints.
+
+joints:
+  # Thumb rows: the thumb's 4 angles and the knuckle and middle-joint flexion of the 4 fingers.
+  right_thumb_CMC_FE:
+    angles: {THUMB_CMC_FE: -1.4291, THUMB_CMC_AA: 1.4536, THUMB_MCP_FE: -0.0337, THUMB_IP_FE: -0.2272,
+             INDEX_MCP_FE: -0.0673, INDEX_PIP_FE: -0.0293, MIDDLE_MCP_FE: -0.0717, MIDDLE_PIP_FE: -0.0291,
+             RING_MCP_FE: 0.0014, RING_PIP_FE: -0.148, PINKY_MCP_FE: 0.015, PINKY_PIP_FE: -0.1466}
+    offset_deg: 55.24
+  right_thumb_CMC_AA:
+    angles: {THUMB_CMC_FE: -0.327, THUMB_CMC_AA: -0.5819, THUMB_MCP_FE: -0.15, THUMB_IP_FE: 0.1099,
+             INDEX_MCP_FE: -0.0029, INDEX_PIP_FE: -0.0534, MIDDLE_MCP_FE: 0.0249, MIDDLE_PIP_FE: -0.0544,
+             RING_MCP_FE: 0.0736, RING_PIP_FE: -0.0434, PINKY_MCP_FE: -0.0114, PINKY_PIP_FE: -0.0895}
+    offset_deg: 36.07
+  right_thumb_MCP_FE:
+    angles: {THUMB_CMC_FE: -0.3047, THUMB_CMC_AA: -0.1837, THUMB_MCP_FE: 1.2934, THUMB_IP_FE: 0.1387,
+             INDEX_MCP_FE: 0.0159, INDEX_PIP_FE: 0.2284, MIDDLE_MCP_FE: -0.0542, MIDDLE_PIP_FE: 0.1263,
+             RING_MCP_FE: 0.1234, RING_PIP_FE: 0.0927, PINKY_MCP_FE: 0.0441, PINKY_PIP_FE: 0.1495}
+    offset_deg: 3.12
+  right_thumb_MCP_AA:
+    angles: {THUMB_CMC_FE: -0.5806, THUMB_CMC_AA: -0.6156, THUMB_MCP_FE: -0.0893, THUMB_IP_FE: -0.1767,
+             INDEX_MCP_FE: -0.0802, INDEX_PIP_FE: 0.1171, MIDDLE_MCP_FE: -0.2288, MIDDLE_PIP_FE: 0.0327,
+             RING_MCP_FE: 0.1284, RING_PIP_FE: -0.1252, PINKY_MCP_FE: 0.0677, PINKY_PIP_FE: -0.0279}
+    offset_deg: 21.91
+  right_thumb_IP:
+    angles: {THUMB_CMC_FE: 0.0993, THUMB_CMC_AA: -0.0564, THUMB_MCP_FE: -0.0891, THUMB_IP_FE: 0.9747,
+             INDEX_MCP_FE: -0.0545, INDEX_PIP_FE: -0.0185, MIDDLE_MCP_FE: -0.0184, MIDDLE_PIP_FE: 0.06,
+             RING_MCP_FE: 0.0214, RING_PIP_FE: -0.0531, PINKY_MCP_FE: 0.0115, PINKY_PIP_FE: -0.0583}
+    offset_deg: -3.81
+  right_index_MCP_FE:  {angle: INDEX_MCP_FE, gain: 1.0, offset_deg: 0.0}
+  right_index_MCP_AA:  {angles: {INDEX_MCP_AA: -1.031, INDEX_MCP_FE: 0.056, INDEX_PIP_FE: -0.049}, offset_deg: -5.8}
+  right_index_PIP:     {angle: INDEX_PIP_FE, gain: 1.0, offset_deg: 0.0}
+  right_index_DIP:     {angle: INDEX_DIP_FE, gain: 1.0, offset_deg: 0.0}
+  right_middle_MCP_FE: {angle: MIDDLE_MCP_FE, gain: 1.0, offset_deg: 0.0}
+  right_middle_MCP_AA: {angles: {MIDDLE_MCP_AA: -0.944, MIDDLE_MCP_FE: -0.081, MIDDLE_PIP_FE: -0.291}, offset_deg: -1.6}
+  right_middle_PIP:    {angle: MIDDLE_PIP_FE, gain: 1.0, offset_deg: 0.0}
+  right_middle_DIP:    {angle: MIDDLE_DIP_FE, gain: 1.0, offset_deg: 0.0}
+  right_ring_MCP_FE:   {angle: RING_MCP_FE, gain: 1.0, offset_deg: 0.0}
+  right_ring_MCP_AA:   {angles: {RING_MCP_AA: -1.170, RING_MCP_FE: -0.160, RING_PIP_FE: -0.474}, offset_deg: -2.5}
+  right_ring_PIP:      {angle: RING_PIP_FE, gain: 1.0, offset_deg: 0.0}
+  right_ring_DIP:      {angle: RING_DIP_FE, gain: 1.0, offset_deg: 0.0}
+  right_pinky_CMC:
+    angles: {PINKY_MCP_FE: 0.0649, PINKY_PIP_FE: 0.2667, PINKY_MCP_AA: 0.0298,
+             THUMB_CMC_FE: 0.0096, THUMB_CMC_AA: 0.0174, THUMB_MCP_FE: 0.0286, THUMB_IP_FE: 0.0214}
+    offset_deg: -3.83
+  right_pinky_MCP_FE:  {angle: PINKY_MCP_FE, gain: 1.0, offset_deg: 0.0}
+  right_pinky_MCP_AA:  {angles: {PINKY_MCP_AA: -1.403, PINKY_MCP_FE: -0.132, PINKY_PIP_FE: -0.406}, offset_deg: -5.7}
+  right_pinky_PIP:     {angle: PINKY_PIP_FE, gain: 1.0, offset_deg: 0.0}
+  right_pinky_DIP:     {angle: PINKY_DIP_FE, gain: 1.0, offset_deg: 0.0}
+
+# Pad contact after the table (retargeting/contact.py): a table of the angles can sink the thumb into a finger pad by
+# millimetres; the step stops the pads at contact (any overlap removed at once, by the least change of the thumb and
+# that finger), and otherwise the pose is the table's. Uses the robot's pad hulls only, so it serves the EMG decoder
+# too. The launchers' --contact-pull (attract) also draws pads within 10 mm slowly together (~0.25 s in and out),
+# closing pinches the table nearly makes. enabled: false = the table alone.
+contact:
+  enabled: true
+  attract: false
+
+retarget:
+  # Same low-pass as the adaptive backend (configs/sharpa.yaml) so the two feel alike; lp_alpha 1.0 turns it off.
+  lp_alpha: 0.2
+  lp_reference_hz: 60.0
+  # Seconds the hand stays open while the source has sent no angles yet (the glove's first raw-skeleton frames can
+  # come before its first ergonomics); after that a source without angles is an error.
+  missing_angles_timeout_s: 2.0
+  # > 0: print the human angles and the Sharpa targets (degrees, '!' = at a joint limit) every this many seconds,
+  # for tuning this table live. 0 = off.
+  print_period_s: 0.0

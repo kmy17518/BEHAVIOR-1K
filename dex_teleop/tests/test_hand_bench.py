@@ -190,6 +190,121 @@ def test_cli_accepts_only_finger_sources():
         launcher._validate_args(parser.parse_args(["--view-only", "--screenshot-dir", "shots"]))
 
 
+def test_joint_retargeter_needs_a_source_with_joint_angles():
+    parser = launcher._parser()
+    launcher._validate_args(parser.parse_args(["--hand-source", "manus", "--retargeter", "joint"]))
+    launcher._validate_args(parser.parse_args(["--hand-source", "dexemg", "--retargeter", "joint"]))
+    launcher._validate_args(parser.parse_args(["--view-only", "--retargeter", "joint"]))
+    with pytest.raises(SystemExit, match="--hand-source quest does not send"):
+        launcher._validate_args(parser.parse_args(["--hand-source", "quest", "--retargeter", "joint"]))
+    with pytest.raises(SystemExit, match="only --manus-backend python"):
+        launcher._validate_args(
+            parser.parse_args(["--hand-source", "manus", "--manus-backend", "native", "--retargeter", "joint"])
+        )
+    assert parser.parse_args([]).retargeter == "adaptive"
+
+
+def test_joint_calibration_options(tmp_path):
+    parser = launcher._parser()
+    output = tmp_path / "operator.yaml"
+    args = parser.parse_args(["--hand-source", "manus", "--calibrate-joints", str(output)])
+    launcher._validate_args(args)
+    assert args.retargeter == "adaptive"  # the teacher: glove teleoperation
+    with pytest.raises(SystemExit, match="drop --retargeter joint"):
+        launcher._validate_args(parser.parse_args(["--hand-source", "manus", "--retargeter", "joint", "--calibrate-joints", str(output)]))
+    with pytest.raises(SystemExit, match="runs on its own"):
+        launcher._validate_args(parser.parse_args(["--hand-source", "manus", "--calibrate-joints", str(output), "--record"]))
+    with pytest.raises(SystemExit, match="--hand-source manus"):
+        launcher._validate_args(parser.parse_args(["--hand-source", "dexemg", "--calibrate-joints", str(output)]))
+    with pytest.raises(SystemExit, match="only --manus-backend python"):
+        launcher._validate_args(
+            parser.parse_args(["--hand-source", "manus", "--manus-backend", "native", "--calibrate-joints", str(output)])
+        )
+    output.write_text("joints: {}\n")
+    with pytest.raises(SystemExit, match="already exists"):
+        launcher._validate_args(parser.parse_args(["--hand-source", "manus", "--calibrate-joints", str(output)]))
+    launcher._validate_args(  # a previous table as the starting point
+        parser.parse_args(["--hand-source", "manus", "--joint-table", str(output), "--calibrate-joints", str(tmp_path / "next.yaml")])
+    )
+    with pytest.raises(SystemExit, match="requires --retargeter joint"):
+        launcher._validate_args(parser.parse_args(["--hand-source", "manus", "--joint-table", str(output)]))
+    with pytest.raises(SystemExit, match="no such file"):
+        launcher._validate_args(
+            parser.parse_args(["--hand-source", "manus", "--retargeter", "joint", "--joint-table", str(tmp_path / "x.yaml")])
+        )
+    launcher._validate_args(parser.parse_args(["--hand-source", "manus", "--retargeter", "joint", "--joint-table", str(output)]))
+
+
+def test_contact_pull_flag():
+    parser = launcher._parser()
+    assert parser.parse_args([]).contact_pull is False  # off by default
+    launcher._validate_args(parser.parse_args(["--hand-source", "manus", "--retargeter", "joint", "--contact-pull"]))
+    with pytest.raises(SystemExit, match="--contact-pull requires --retargeter joint"):
+        launcher._validate_args(parser.parse_args(["--hand-source", "manus", "--contact-pull"]))
+
+
+def test_calibrate_retarget_flag(tmp_path):
+    parser = launcher._parser()
+    output = tmp_path / "retarget_op.yaml"
+    args = parser.parse_args(["--hand-source", "manus", "--calibrate-retarget", str(output)])
+    launcher._validate_args(args)
+    assert args.retargeter == "adaptive" and args.calibrate_retarget == str(output)
+    with pytest.raises(SystemExit, match="--hand-source manus"):
+        launcher._validate_args(parser.parse_args(["--hand-source", "quest", "--calibrate-retarget", str(output)]))
+    with pytest.raises(SystemExit, match="drop --retargeter"):
+        launcher._validate_args(
+            parser.parse_args(["--hand-source", "manus", "--retargeter", "joint", "--calibrate-retarget", str(output)])
+        )
+    with pytest.raises(SystemExit, match="separate sessions"):
+        launcher._validate_args(
+            parser.parse_args(
+                ["--hand-source", "manus", "--calibrate-retarget", str(output), "--calibrate-joints", str(tmp_path / "t.yaml")]
+            )
+        )
+    with pytest.raises(SystemExit, match="only --manus-backend python"):
+        launcher._validate_args(
+            parser.parse_args(["--hand-source", "manus", "--manus-backend", "native", "--calibrate-retarget", str(output)])
+        )
+    with pytest.raises(SystemExit, match="runs on its own"):
+        launcher._validate_args(parser.parse_args(["--hand-source", "manus", "--calibrate-retarget", str(output), "--record"]))
+    output.write_text("retarget: {}\n")
+    with pytest.raises(SystemExit, match="already exists"):
+        launcher._validate_args(parser.parse_args(["--hand-source", "manus", "--calibrate-retarget", str(output)]))
+    launcher._validate_args(  # an earlier calibration as the starting point
+        parser.parse_args(
+            ["--hand-source", "manus", "--retarget-config", str(output), "--calibrate-retarget", str(tmp_path / "v2.yaml")]
+        )
+    )
+
+
+def test_retarget_config_flag(tmp_path):
+    parser = launcher._parser()
+    assert parser.parse_args([]).retarget_config is None
+    operator = tmp_path / "retarget_op.yaml"
+    with pytest.raises(SystemExit, match="no such file"):
+        launcher._validate_args(parser.parse_args(["--hand-source", "manus", "--retarget-config", str(operator)]))
+    operator.write_text(yaml.safe_dump({"retarget": {"pinch_thresholds": {"ring": {"d1": 2.5}}}}))
+    launcher._validate_args(parser.parse_args(["--hand-source", "manus", "--retarget-config", str(operator)]))
+    launcher._validate_args(  # the --calibrate-joints teacher's settings
+        parser.parse_args(
+            ["--hand-source", "manus", "--retarget-config", str(operator), "--calibrate-joints", str(tmp_path / "t.yaml")]
+        )
+    )
+    with pytest.raises(SystemExit, match="--retarget-config requires --retargeter adaptive"):
+        launcher._validate_args(
+            parser.parse_args(["--hand-source", "manus", "--retargeter", "joint", "--retarget-config", str(operator)])
+        )
+    args = parser.parse_args(["--hand-source", "quest", "--retarget-config", str(operator)])
+    worker = launcher.create_worker(args, articulation_source=_IdleSource())
+    assert worker.retargeter.optimizer.d1[2] == pytest.approx(2.5)
+    from dex_teleop.omnigibson.hand_tracking_recording import HandTrackingRecordingSession
+
+    session = HandTrackingRecordingSession()
+    launcher.set_recording_metadata(session, worker, args)
+    retargeting = session.writer_kwargs()["stream_metadata"]["adaptive.quest+fixed_wrist"]
+    assert retargeting["operator_configuration"]["file"] == "retarget_op.yaml"
+
+
 def test_hand_bench_rig_docks_emg_panels():
     panels = load_camera_rig(DEFAULT_CAMERA_RIG).layout(CAMERA_LAYOUT)["panels"]
 

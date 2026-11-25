@@ -44,6 +44,10 @@ EMG-driven data shows how the operator moves when the decoder is in the loop.
      day's calibration takes. Not covered here.
    - Hand model: fitted once per operator and glove calibration from glove-driven recordings,
      `python dex_teleop/scripts/fit_glove_hand_model.py ~/emg_teleop_data/*.hdf5 --output glove_fit_<operator>.json --operator <operator>`.
+   - Or, instead of the hand model, a joint table: the decoder's 20 angles go straight to the Sharpa joints
+     (`--retargeter joint --joint-table <table.yaml>` on the simulator command; calibrated once with the glove in
+     the hand bench, `launch_hand_bench.py --hand-source manus --calibrate-joints <table.yaml>`). See
+     `emg-teleop-runbook.md`, "Joint retargeting".
 
 Run every command below from the repository root.
 
