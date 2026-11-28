@@ -43,8 +43,11 @@ import math
 import os
 from pathlib import Path
 import queue
+import re
+import shutil
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -94,6 +97,66 @@ def default_sdk_path() -> Path | None:
 def bluetooth_adapters(root: Path = Path("/sys/class/bluetooth")) -> list[str]:
     # The folder also lists every open link as hci<N>:<handle> (hci0:16 while the band is connected): not adapters.
     return sorted(p.name for p in root.glob("hci*") if p.name[3:].isdigit()) if root.is_dir() else []
+
+
+_MAC_ADDRESS = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")
+
+
+def release_stale_link(address: str | None, adapters: list[str] | None = None) -> list[str]:
+    """Drop a BLE link to the band that BlueZ still holds for nobody; returns the adapters it was dropped on.
+
+    The bridge ends the SDK's BLE host by terminating it and then SIGKILLing what is left
+    (``kill_child_processes``). When the host goes before its disconnect reaches BlueZ, BlueZ keeps the LE link
+    open with no process behind it: the band stops advertising, and every later scan reports "not found (hci0: 0
+    device(s))" until the link is dropped by hand (2026-11-27 on the robot's Orin: ``bluetoothctl info`` said
+    "Connected: yes" with no bridge running). Linux with BlueZ and ``dbus-send`` only; a band given by name, or a
+    machine without ``dbus-send`` (macOS), is left alone.
+    """
+
+    if not address or not _MAC_ADDRESS.fullmatch(address) or shutil.which("dbus-send") is None:
+        return []
+    released = []
+    for adapter in adapters or bluetooth_adapters():
+        path = f"/org/bluez/{adapter}/dev_{address.upper().replace(':', '_')}"
+        base = ["dbus-send", "--system", "--print-reply", "--dest=org.bluez", path]
+        try:
+            connected = subprocess.run(
+                [*base, "org.freedesktop.DBus.Properties.Get", "string:org.bluez.Device1", "string:Connected"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if connected.returncode != 0 or "boolean true" not in connected.stdout:
+                continue
+            subprocess.run([*base, "org.bluez.Device1.Disconnect"], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        released.append(adapter)
+    return released
+
+
+def read_lines(fd: int, stop: threading.Event):
+    """Yield the lines typed on ``fd`` until end of file, a read error, or ``stop``.
+
+    Reads the file descriptor with ``os.read``, never through ``sys.stdin``: a thread blocked inside sys.stdin's
+    buffered reader holds that object's lock, the Synchroni SDK forks its BLE host from this process, and the
+    child's multiprocessing bootstrap closes sys.stdin and waits for that lock forever. Every scan of a bridge
+    started from a terminal then came back empty, "0 device(s)", while the same scan without the keyboard thread
+    found the band (2026-11-27 on the robot's Orin).
+    """
+
+    pending = b""
+    while not stop.is_set():
+        try:
+            chunk = os.read(fd, 1024)
+        except OSError:
+            return
+        if not chunk:
+            if pending:
+                yield pending.decode(errors="replace")
+            return
+        pending += chunk
+        while b"\n" in pending:
+            line, pending = pending.split(b"\n", 1)
+            yield line.decode(errors="replace")
 DEFAULT_PACKAGE_COUNT = 8
 # The decoder is small. Measured 2026-11-18 on replayed EMG (CPU of the bridge process / decode time per 100 ms chunk /
 # median send delay): PyTorch's default of 16 threads 1339% / 33.8 ms / 90 ms (its idle threads spin between chunks);
@@ -372,6 +435,10 @@ class BandAcquisition:
         # The band answers on whichever adapter the dongle enumerated as today (hci0 on 11-06, hci1
         # before): without --adapter every adapter is scanned in turn.
         adapters = [self.adapter] if self.adapter else (bluetooth_adapters() or [None])
+        released = release_stale_link(self.device, [a for a in adapters if a] or None)
+        if released:
+            self.events.put(("status", f"dropped a BLE link to {self.device} that nothing held ({', '.join(released)})"))
+            time.sleep(1.0)  # give the band a moment to advertise again
         device = None
         seen: list[str] = []
         for adapter in adapters:
@@ -1193,7 +1260,7 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
 
     def keyboard() -> None:
-        for line in sys.stdin:
+        for line in read_lines(sys.stdin.fileno(), stop):  # never `for line in sys.stdin`: see read_lines
             if line.strip().lower() in {"q", "quit", "exit"}:
                 stop.set()
                 return
@@ -1319,6 +1386,8 @@ def main(argv: list[str] | None = None) -> int:
         # BLE host processes it would leave behind hold a copy of the listening socket (2026-11-20: two of them
         # kept port 8765 after the bridge was gone).
         kill_child_processes()
+        if isinstance(acquisition, BandAcquisition):  # the killed BLE host can leave BlueZ holding the band
+            release_stale_link(acquisition.device, [acquisition.adapter] if acquisition.adapter else None)
         server.close()
         if not args.no_log:
             _write_log(args.log_dir / started.strftime("%Y%m%d_%H%M%S"), engine, meta)
